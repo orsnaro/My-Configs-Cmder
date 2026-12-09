@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# Night mode for the quickshell stack.
+# Spec: ~/.opencode/plan/2026-12-08-qs-nightmode-schedule-spec.md
+#
+#   nightmode-schedule           apply the scheduled window (timer entry point)
+#   nightmode-schedule toggle    flip the filter now (Sherlock entry)
+#   nightmode-schedule on|off    absolute manual control
+#
+# The timer only acts when a start/stop edge has passed or right after a boot,
+# so a manual change holds until the next edge. Manual modes never read or
+# write the timer's boundary/boot state: the timer stays absolute and
+# independent of manual use. No polling loops and no resident helper: one fork
+# per edge plus the tint daemon itself.
+set -euo pipefail
+
+mode=schedule
+case "${1:-}" in
+    '' | schedule) ;;
+    toggle | on | off) mode="$1" ;;
+    *)
+        echo "usage: ${0##*/} [schedule|toggle|on|off]" >&2
+        exit 2
+        ;;
+esac
+
+# Vitreus owns night mode on the pleamar stack: never schedule there, and use
+# its own manual switch.
+stack="$HOME/.local/bin/desktop-stack"
+if ! [[ -x "$stack" ]] || ! "$stack" is quickshell; then
+    [[ "$mode" != schedule ]] || exit 0
+    exec "$HOME/.config/ml4w/scripts/ml4w-toggle-hyprsunset" "$mode"
+fi
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/nightmode-schedule"
+mkdir -p "$state_dir"
+exec 9>"$state_dir/lock"
+if [[ "$mode" == schedule ]]; then
+    flock -n 9 || exit 0
+else
+    flock -w 5 9 || {
+        echo "nightmode-schedule: another change is in progress" >&2
+        exit 1
+    }
+fi
+
+night="${XDG_DATA_HOME:-$HOME/.local/share}/pleamar/vitreus/night.json"
+auto=false start=38 stop=14 t=0.875
+if [[ -r "$night" ]] && command -v jq >/dev/null 2>&1; then
+    read -r auto start stop t < <(jq -r '[.auto // false, .start // 38, .stop // 14, .t // 0.875] | map(tostring) | join(" ")' "$night") || true
+fi
+
+# schedule mode follows the saved switch; manual mode always works.
+[[ "$mode" != schedule || "$auto" == true ]] || exit 0
+
+# The timer wakes at four fixed times. If night.json moves the window, those
+# wake-ups no longer cover the edges and a night would silently go unfiltered,
+# so report the drift once per distinct mismatch (journal + desktop notice).
+if [[ "$mode" == schedule && -n "${NIGHTMODE_WINDOW:-}" ]]; then
+    if [[ "$NIGHTMODE_WINDOW" != "$start,$stop" ]]; then
+        warned=""
+        [[ -r "$state_dir/window-warned" ]] && warned=$(<"$state_dir/window-warned")
+        if [[ "$warned" != "$start,$stop" ]]; then
+            printf '%s\n' "$start,$stop" >"$state_dir/window-warned"
+            echo "nightmode-schedule: night.json window is $start,$stop but the timer wakes for $NIGHTMODE_WINDOW; update nightmode-schedule.timer" >&2
+            if command -v notify-send >/dev/null 2>&1; then
+                notify-send "Night mode schedule mismatch" \
+                    "night.json is $start,$stop but the timer wakes for $NIGHTMODE_WINDOW. Update nightmode-schedule.timer." || true
+            fi
+        fi
+    else
+        rm -f "$state_dir/window-warned"
+    fi
+fi
+
+# A systemd user unit inherits neither the Wayland display nor Hyprland's
+# signature; find them the way pleamar-start does.
+runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_RUNTIME_DIR="$runtime"
+if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+    for socket in "$runtime"/wayland-*; do
+        [[ -S "$socket" ]] || continue
+        case "$socket" in *.lock | *.sock) continue ;; esac
+        export WAYLAND_DISPLAY="$(basename "$socket")"
+        break
+    done
+fi
+if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    for directory in "$runtime"/hypr/*; do
+        [[ -d "$directory" ]] || continue
+        export HYPRLAND_INSTANCE_SIGNATURE="$(basename "$directory")"
+        break
+    done
+fi
+
+# The saved warmth, as Kelvin: the slider's ends are 6500 K (t=0) and 2500 K (t=1).
+kelvin=$(awk -v t="$t" 'BEGIN { if (t < 0) t = 0; if (t > 1) t = 1; printf "%d", int((6500 - t * 4000) / 100 + 0.5) * 100 }')
+
+uid=$(id -u)
+sunset_running() { pgrep -u "$uid" -x hyprsunset >/dev/null 2>&1; }
+
+sunset_tinted() {
+    sunset_running || return 1
+    [[ "$(hyprctl hyprsunset identity get 2>/dev/null)" == false ]]
+}
+
+apply_on() {
+    if sunset_running; then
+        hyprctl hyprsunset temperature "$kelvin" >/dev/null
+        hyprctl hyprsunset gamma 80 >/dev/null
+        return 0
+    fi
+    # Start already tinted: no race between "process up" and "temperature set".
+    setsid -f hyprsunset -t "$kelvin" -g 80 >/dev/null 2>&1 </dev/null 9>&-
+    sleep 1
+    sunset_running || {
+        echo "nightmode-schedule: hyprsunset did not start (is Wayland up?)" >&2
+        return 1
+    }
+}
+
+apply_off() {
+    sunset_running || return 0
+    hyprctl hyprsunset identity >/dev/null 2>&1 || true
+    hyprctl hyprsunset gamma 100 >/dev/null 2>&1 || true
+    pkill -u "$uid" -x hyprsunset || true
+    # pkill is asynchronous; wait once so a following "on" sees a free socket.
+    sleep 0.5
+    if sunset_running; then
+        echo "nightmode-schedule: hyprsunset did not exit" >&2
+        return 1
+    fi
+    return 0
+}
+
+if [[ "$mode" != schedule ]]; then
+    if [[ "$mode" == off ]] || { [[ "$mode" == toggle ]] && sunset_tinted; }; then
+        apply_off
+        echo "nightmode-schedule: manual off (schedule state untouched)"
+    else
+        apply_on
+        echo "nightmode-schedule: manual on (${kelvin} K, gamma 80; schedule state untouched)"
+    fi
+    exit 0
+fi
+
+start=$(((start % 48 + 48) % 48))
+stop=$(((stop % 48 + 48) % 48))
+((start != stop)) || exit 0
+
+read -r day hh mm < <(date +'%Y%m%d %H %M')
+yesterday=$(date -d yesterday +%Y%m%d)
+now_min=$((10#$hh * 60 + 10#$mm))
+now_key=$((10#$day * 10000 + 10#$hh * 100 + 10#$mm))
+
+# The latest start/stop edge that has passed, in wall-clock keys like Vitreus.
+er=$((start * 30 / 60 * 100 + start * 30 % 60))
+xr=$((stop * 30 / 60 * 100 + stop * 30 % 60))
+e_today=$((10#$day * 10000 + er))
+x_today=$((10#$day * 10000 + xr))
+e_yesterday=$((10#$yesterday * 10000 + er))
+x_yesterday=$((10#$yesterday * 10000 + xr))
+
+latest=0
+((e_today > latest && e_today <= now_key)) && latest=$e_today
+((x_today > latest && x_today <= now_key)) && latest=$x_today
+((e_yesterday > latest && e_yesterday <= now_key)) && latest=$e_yesterday
+((x_yesterday > latest && x_yesterday <= now_key)) && latest=$x_yesterday
+
+previous=0
+[[ -r "$state_dir/boundary" ]] && previous=$(<"$state_dir/boundary")
+# A boundary newer than now means the clock moved backwards; treat it as stale
+# instead of freezing the schedule until wall time catches up again.
+((previous <= now_key)) || previous=0
+boot=$(<"/proc/sys/kernel/random/boot_id") 2>/dev/null || boot=""
+last_boot=""
+[[ -r "$state_dir/boot" ]] && last_boot=$(<"$state_dir/boot")
+
+# Same boot and no new edge: leave a manual change alone. A fresh boot always
+# re-asserts the window, because the tint daemon died with the old boot.
+if [[ "$boot" == "$last_boot" ]] && ((latest <= previous)); then
+    exit 0
+fi
+
+should=0
+if ((start * 30 < stop * 30)); then
+    if ((now_min >= start * 30 && now_min < stop * 30)); then should=1; fi
+else
+    if ((now_min >= start * 30 || now_min < stop * 30)); then should=1; fi
+fi
+
+if ((should)); then
+    apply_on
+    result="on (${kelvin} K, gamma 80)"
+else
+    apply_off
+    result="off"
+fi
+
+printf '%s\n' "$latest" >"$state_dir/boundary"
+printf '%s\n' "$boot" >"$state_dir/boot"
+echo "nightmode-schedule: $result at edge $latest"

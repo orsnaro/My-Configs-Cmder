@@ -10,7 +10,7 @@ FAKE
 chmod +x "$test_dir/brave"
 
 for spec in \
-    'gmail|https://mail.google.com/mail/u/1/' \
+    'gmail|https://mail.google.com/' \
     'discord|https://discord.com/channels/@me' \
     'spotify|https://open.spotify.com/'; do
     name=${spec%%|*}

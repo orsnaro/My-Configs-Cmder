@@ -12,10 +12,11 @@ RowLayout {
     // The list still grows if a higher-numbered workspace exists.
     property int minWorkspaces: 9
 
-    // Display names for the numbered workspaces (must match custom.lua layout).
+    // Display names, prefixed with the ALT shortcut from custom.lua's layout
+    // (must stay in sync with it). Workspace 1 stays unprefixed by request.
     readonly property var workspaceNames: ({
-        1: "main", 2: "work", 3: "search", 4: "notes", 5: "chat",
-        6: "mail", 7: "terminals", 8: "others", 9: "gaming"
+        1: "main", 2: "1:work", 3: "2:search", 4: "3:notes", 5: "4:chat",
+        6: "5:mail", 7: "F2:terminals", 8: "F1:others", 9: "F3:gaming"
     })
     function workspaceName(id: int): string {
         return wsRoot.workspaceNames[id] || ("" + id)
