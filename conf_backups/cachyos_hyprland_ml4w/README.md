@@ -1,4 +1,4 @@
-# CachyOS Hyprland ML4W configs — backup 2026-10-06
+# CachyOS Hyprland ML4W configs — backup 2026-10-06, refreshed 2026-12-09
 
 Base: CachyOS + ML4W dotfiles stable 2.16 + kitty 0.49.2
 Repo: https://github.com/orsnaro/My-Configs-Cmder.git, folder `cachyos_hyprland_ml4w/`
