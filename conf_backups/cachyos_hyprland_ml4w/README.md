@@ -7,8 +7,8 @@ Source live paths are symlinks:
 `~/.config/hypr|kitty|waybar|quickshell|rofi|swaync` -> `~/.mydotfiles/com.ml4w.dotfiles.stable/.config/...`
 
 Layout here mirrors $HOME:
-- `dotfiles/.config/...` (hypr, kitty, quickshell, waybar, rofi, swaync, ml4w/scripts+settings, ml4w-dock, ml4w-statusbar, fastfetch, fish)
-- `local/.local/bin/...` (hypr-*, qs-lazy-toggle; cemu-mousepad.py excluded)
+- `dotfiles/.config/...` (hypr, kitty, quickshell, sherlock, systemd/user, waybar, rofi, swaync, ml4w/scripts+settings, ml4w-dock, ml4w-statusbar, fastfetch, fish)
+- `local/.local/bin/...` (hypr-*, qs-lazy-toggle, sherlock-launch, nightmode-schedule; cemu-mousepad.py excluded)
 - `local/.local/share/...` (ml4w-dock QML source, quickshell-overview, ml4w-dotfiles-settings, applications/quake-kitty.desktop)
 
 Excluded: `ml4w/wallpapers/` (209M), `__pycache__/`, `*.pyc`, `kitty/patches/backup-*/` full copies.
@@ -34,6 +34,31 @@ Re-backup: `./BACKUP.sh`
   `local/.local/share/ml4w-dock/`. See its
   `docs/superpowers/reports/2026-10-12-dock-reorder.md` for test/resource details
   and the pre-existing Quickshell/Qt version warning.
+
+### QS / Sherlock / night-mode refresh — 2026-12-09
+
+- Refreshed from live: `quickshell` (including the workspace-shortcut plan
+  docs and `StatusbarApp/WorkspacesModule.qml`), `hypr`, `sherlock`,
+  `ml4w/scripts`, `ml4w/settings`.
+- New since the last backup: `dotfiles/.config/sherlock/` (Night Mode command
+  entry), `dotfiles/.config/systemd/user/sherlock.service` +
+  `nightmode-schedule.service` + `.timer`, and
+  `local/.local/bin/sherlock-launch` + `nightmode-schedule`.
+- `BACKUP.sh` now copies the Sherlock config, those unit files and the two
+  launcher scripts; `RESTORE.sh` now restores `~/.config/sherlock` and
+  `~/.config/systemd/user` as well.
+- Night-mode schedule: declarative systemd timer at 19:00/19:30 and
+  07:00/07:30 (`Persistent=true`, `OnStartupSec=30s`, `KillMode=process`).
+  The script applies absolute states, reads
+  `~/.local/share/pleamar/vitreus/night.json` without writing it, and is inert
+  unless `~/.config/ml4w/settings/desktop-stack` reads `quickshell`. Manual
+  `nightmode-schedule toggle|on|off` is independent of the schedule.
+- Sherlock Night Mode entry: alias `night`, command tile "Toggle Night Mode",
+  icon `cs-nightlight`, `home: "Search"`. Search `night`, `night mode`,
+  `toggle`, `blue light`, `warm`, or `tint`.
+- After restoring, run `systemctl --user daemon-reload` and enable the timer
+  explicitly: `systemctl --user enable --now nightmode-schedule.timer`.
+  `RESTORE.sh` still only copies files; it does not start services or timers.
 
 ## Caveats
 
