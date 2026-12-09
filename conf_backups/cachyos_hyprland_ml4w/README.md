@@ -53,9 +53,10 @@ Re-backup: `./BACKUP.sh`
   `~/.local/share/pleamar/vitreus/night.json` without writing it, and is inert
   unless `~/.config/ml4w/settings/desktop-stack` reads `quickshell`. Manual
   `nightmode-schedule toggle|on|off` is independent of the schedule.
-- Sherlock Night Mode entry: alias `night`, command tile "Toggle Night Mode",
-  icon `cs-nightlight`, `home: "Search"`. Search `night`, `night mode`,
-  `toggle`, `blue light`, `warm`, or `tint`.
+- Sherlock Night Mode entry: alias `all` (the app-launcher submenu; the
+  loader drops entries whose alias does not match the active submenu),
+  command tile "Toggle Night Mode", icon `cs-nightlight`, `home: "Search"`.
+  Search `night`, `night mode`, `toggle`, `blue light`, `warm`, or `tint`.
 - After restoring, run `systemctl --user daemon-reload` and enable the timer
   explicitly: `systemctl --user enable --now nightmode-schedule.timer`.
   `RESTORE.sh` still only copies files; it does not start services or timers.

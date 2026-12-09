@@ -111,7 +111,7 @@ systemctl --user list-timers nightmode-schedule.timer
 The timer is inert on the pleamar stack (`desktop-stack` must read
 `quickshell`). The manual toggle is independent of the schedule: it applies an
 absolute state and never moves the timer's boundary. The Sherlock entry is
-"Night Mode" (alias `night`); search `night`, `night mode`, `toggle`, or
+"Night Mode" (alias `all`); search `night`, `night mode`, `toggle`, or
 `blue light`.
 
 ## aerc / Konsole
