@@ -33,7 +33,7 @@
     },
     {
         "name": "Night Mode",
-        "alias": "night",
+        "alias": "all",
         "type": "command",
         "args": {
             "commands": {

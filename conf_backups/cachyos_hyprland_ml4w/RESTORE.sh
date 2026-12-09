@@ -18,6 +18,8 @@ restore_one() { # $1=src $2=dest
 restore_one "$DOT/hypr" ~/.config/hypr
 restore_one "$DOT/kitty" ~/.config/kitty
 restore_one "$DOT/quickshell" ~/.config/quickshell
+restore_one "$DOT/sherlock" ~/.config/sherlock
+restore_one "$DOT/systemd/user" ~/.config/systemd/user
 restore_one "$DOT/waybar" ~/.config/waybar
 restore_one "$DOT/rofi" ~/.config/rofi
 restore_one "$DOT/swaync" ~/.config/swaync
