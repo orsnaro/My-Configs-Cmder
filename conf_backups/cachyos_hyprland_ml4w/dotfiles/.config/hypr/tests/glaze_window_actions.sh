@@ -194,4 +194,12 @@ export CLIENTS_JSON='[]' ACTIVE_JSON="$(active_for 0xaaa)"; "$move" down; expect
 export CLIENTS_JSON="$(jq '.[1].size = [0, 600]' <<< "$SIDE")" ACTIVE_JSON="$(active_for 0xaaa)"; "$move" down; expect_one 'hl.dsp.window.move({ direction = "d" })'
 export CLIENTS_JSON="$(jq '.[1].at = [400, 0]' <<< "$SIDE")" ACTIVE_JSON="$(active_for 0xaaa)"; "$move" down; expect_one 'hl.dsp.window.move({ direction = "d" })'
 
-echo 'PASS: directional pairs, focus guards, native/floating moves, monitor transfers, and resize'
+# Maximize (fullscreen 1) is cleared before moving; true fullscreen (2) is not.
+export CLIENTS_JSON='[]' ACTIVE_JSON='{"address":"0xaaa","class":"kitty","monitor":0,"floating":false,"fullscreen":1,"workspace":{"id":1,"name":"1"}}'
+"$move" left
+expect_one $'hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", window = "address:0xaaa" })\nhl.dsp.window.move({ direction = "l" })'
+export CLIENTS_JSON='[]' ACTIVE_JSON='{"address":"0xaaa","class":"kitty","monitor":0,"floating":false,"fullscreen":2,"workspace":{"id":1,"name":"1"}}'
+"$move" left
+expect_one 'hl.dsp.window.move({ direction = "l" })'
+
+echo 'PASS: directional pairs, focus guards, native/floating moves, monitor transfers, maximize clearing, and resize'

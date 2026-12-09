@@ -197,6 +197,7 @@ dotfiles/.config/hypr/scripts/toggleallfloat.sh
 dotfiles/.config/hypr/scripts/toggle-animations.sh
 dotfiles/.config/hypr/scripts/xdg.sh
 dotfiles/.config/hypr/sherlock_session.lua
+dotfiles/.config/hypr/tests/arc_fullscreen.lua
 dotfiles/.config/hypr/tests/brave_google_signin.lua
 dotfiles/.config/hypr/tests/brave_local_apps_titlebar.lua
 dotfiles/.config/hypr/tests/brave_task_manager.lua
@@ -394,6 +395,8 @@ dotfiles/.config/quickshell/CustomTheme/Theme.qml
 dotfiles/.config/quickshell/docs/superpowers/plans/2026-10-12-calendar-upcoming.md
 dotfiles/.config/quickshell/docs/superpowers/plans/2026-10-29-bluetooth-icons-design.md
 dotfiles/.config/quickshell/docs/superpowers/plans/2026-10-29-bluetooth-icons.md
+dotfiles/.config/quickshell/docs/superpowers/plans/2026-12-02-workspace-shortcut-prefixes-design.md
+dotfiles/.config/quickshell/docs/superpowers/plans/2026-12-02-workspace-shortcut-prefixes.md
 dotfiles/.config/quickshell/overview/config.json
 dotfiles/.config/quickshell/overview/quickshell-overview.qml
 dotfiles/.config/quickshell/PowerApp/PowerWindow.qml
@@ -525,6 +528,8 @@ dotfiles/.config/swaync/themes/glass/style.css
 dotfiles/.config/swaync/themes/modern/control_center.css
 dotfiles/.config/swaync/themes/modern/notifications.css
 dotfiles/.config/swaync/themes/modern/style.css
+dotfiles/.config/systemd/user/nightmode-schedule.service
+dotfiles/.config/systemd/user/nightmode-schedule.timer
 dotfiles/.config/systemd/user/sherlock.service
 dotfiles/.config/walker/colors.css
 dotfiles/.config/walker/config.toml
@@ -615,6 +620,7 @@ local/.local/bin/hypr-current-xkblayout
 local/.local/bin/hypr-switch-xkblayout
 local/.local/bin/hypr-sysinfo
 local/.local/bin/hypr-weather
+local/.local/bin/nightmode-schedule
 local/.local/bin/qs-lazy-toggle
 local/.local/bin/rofi-trial
 local/.local/bin/sherlock-launch
@@ -658,6 +664,10 @@ local/.local/share/ml4w-dock/install.sh
 local/.local/share/ml4w-dock/README.md
 local/.local/share/ml4w-dock/screenshots/dock.png
 local/.local/share/ml4w-dock/shell.qml
+local/.local/share/ml4w-dock/.superpowers/sdd/2026-10-12-dock-reorder/implementation-brief.md
+local/.local/share/ml4w-dock/.superpowers/sdd/2026-10-12-dock-reorder/plan-path
+local/.local/share/ml4w-dock/.superpowers/sdd/2026-10-12-dock-reorder/progress.md
+local/.local/share/ml4w-dock/.superpowers/sdd/.gitignore
 local/.local/share/ml4w-dock/uninstall.sh
 local/.local/share/ml4w-dotfiles-settings/colors/colors.json
 local/.local/share/ml4w-dotfiles-settings/quickshell/CustomTheme/Theme.qml

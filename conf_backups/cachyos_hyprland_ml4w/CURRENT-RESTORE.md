@@ -88,6 +88,32 @@ The current CSS is copied as found, including subsequent opacity adjustments.
 Offline tests: `python -B -m unittest -v` in the integration directory. GUI burst
 and transition scripts are manual probes; this refresh did not run them.
 
+## Night-mode schedule (2026-12-09)
+
+The quickshell stack uses a declarative systemd timer, not a pleamar/Vitreus
+process. Files:
+
+- `~/.local/bin/nightmode-schedule` (schedule; `toggle` / `on` / `off` manual).
+- `~/.config/systemd/user/nightmode-schedule.service` + `.timer`
+  (19:00/19:30 and 07:00/07:30, `Persistent=true`, `OnStartupSec=30s`,
+  `KillMode=process`).
+- Settings stay in `~/.local/share/pleamar/vitreus/night.json` (`auto`,
+  `start`, `stop`, `t`), which the script reads but never writes.
+
+Enable after restoring:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now nightmode-schedule.timer
+systemctl --user list-timers nightmode-schedule.timer
+```
+
+The timer is inert on the pleamar stack (`desktop-stack` must read
+`quickshell`). The manual toggle is independent of the schedule: it applies an
+absolute state and never moves the timer's boundary. The Sherlock entry is
+"Night Mode" (alias `night`); search `night`, `night mode`, `toggle`, or
+`blue light`.
+
 ## aerc / Konsole
 
 Only source and explicit preferences are backed up. Do **not** copy the entire

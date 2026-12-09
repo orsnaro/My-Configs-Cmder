@@ -1,0 +1,13 @@
+[Unit]
+Description=Apply the night-mode schedule for the quickshell stack
+Documentation=file:///home/narol/.opencode/plan/2026-12-08-qs-nightmode-schedule-spec.md
+
+[Service]
+Type=oneshot
+# The expected window, matching nightmode-schedule.timer's four wake-ups.
+# The script warns when night.json's start,stop drift from this.
+Environment=NIGHTMODE_WINDOW=38,14
+# The script starts hyprsunset as its own daemon; keep it out of the unit's
+# stop-kill so the tint survives after this oneshot finishes.
+KillMode=process
+ExecStart=%h/.local/bin/nightmode-schedule

@@ -1,19 +1,9 @@
 -- Personal GlazeWM-style additions. Loaded after ML4W's own bindings.
--- Dolphin icons: Hyprland-only KConfig overlay; shared Plasma settings stay unchanged.
-local dolphin_icon_overrides = os.getenv("HOME") .. "/.config/hyprland-kde-overrides"
-local kde_config_dirs = os.getenv("XDG_CONFIG_DIRS")
-if not kde_config_dirs or kde_config_dirs == "" then
-    kde_config_dirs = "/etc/xdg"
-end
-local kde_config_paths = { dolphin_icon_overrides }
-for path in kde_config_dirs:gmatch("[^:]+") do
-    if path ~= dolphin_icon_overrides then
-        table.insert(kde_config_paths, path)
-    end
-end
-hl.env("XDG_CONFIG_DIRS", table.concat(kde_config_paths, ":"))
 -- Workspace layout (numeric IDs: this fork's Lua dispatcher only takes numbers).
--- Display names live in quickshell StatusbarApp/WorkspacesModule.qml.
+-- Display names live in quickshell StatusbarApp/WorkspacesModule.qml; the
+-- gaming workspace also gets a real Hyprland default_name so hyprctl/other
+-- bars report "gaming" instead of "9". The numeric ID stays 9, which keeps
+-- window rules and keybinds stable.
 -- Center (DP-2): 1 main + 9 gaming. Left Samsung (HDMI-A-2): 2-6 work, 8 others.
 -- Right (DP-1): 7 terminals. Nothing is routed to 1:main by default.
 local workspaces = {
@@ -25,11 +15,15 @@ local workspaces = {
     { id = 6, monitor = "HDMI-A-2", key = "5" },
     { id = 7, monitor = "DP-1",     key = "F2" },
     { id = 8, monitor = "HDMI-A-2", key = "F1" },
-    { id = 9, monitor = "DP-2",     key = "F3" },
+    { id = 9, monitor = "DP-2",     key = "F3", name = "gaming" },
 }
 
 for _, ws in ipairs(workspaces) do
-    hl.workspace_rule({ workspace = tostring(ws.id), monitor = ws.monitor })
+    hl.workspace_rule({
+        workspace = tostring(ws.id),
+        monitor = ws.monitor,
+        default_name = ws.name,
+    })
     hl.bind("ALT + " .. ws.key, hl.dsp.focus({ workspace = ws.id }),
         { description = "Focus workspace " .. ws.id })
     hl.bind("ALT + SHIFT + " .. ws.key,
@@ -39,8 +33,6 @@ end
 hl.bind("ALT + D", hl.dsp.focus({ workspace = "previous" }),
     { description = "Focus previous workspace" })
 
-hl.bind("ALT + X", hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }),
-    { description = "Toggle maximize without hiding the bar" })
 hl.unbind("SUPER + Q")
 hl.bind("CTRL + SHIFT + W", hl.dsp.exec_cmd("~/.config/hypr/scripts/killactive.sh"),
     { description = "Close focused window" })
@@ -445,11 +437,68 @@ hl.window_rule({ name = "gaming-cemu", match = { class = "^[Cc]emu$" }, workspac
 -- ARC Raiders (Steam appid 1808500, exe PioneerGame.exe). The generic rules
 -- above already match both classes, but pin them explicitly so a future
 -- reordering or a Proton class quirk can't drop it off the gaming workspace.
+-- Target the numeric ID 9 (the workspace whose default_name is "gaming"):
+-- a "name:gaming" selector would create a separate workspace instead.
 hl.window_rule({ name = "gaming-arc-raiders", match = { class = "^(steam_app_1808500|PioneerGame\\.exe)$" }, workspace = "9", float = true })
+
+-- Proton maps the game window before it asks for fullscreen; until then the
+-- dock's reserved strip stays visible. Open it internally fullscreen instead
+-- (the same pattern Omarchy uses for ^steam_app_\d+$), which covers the
+-- exclusive zone from the first frame. internal=2, client state is left to the
+-- game; use fullscreen_state = "2" if a title misbehaves when told fullscreen.
+hl.window_rule({ name = "gaming-arc-fullscreen", match = { class = "^(steam_app_1808500|PioneerGame\\.exe)$" }, fullscreen = true })
 
 -- Focus follows mouse, mouse doesn't follow focus
 hl.config({
     input = { special_fallthrough = true },
     binds = { hide_special_on_workspace_change = false },
     cursor = { no_warps = true, no_hardware_cursors = 1 },
+    -- Global VRR fallback: fullscreen only. Per-monitor rules win over this
+    -- (vitreus_monitors.lua sets DP-2 to vrr = 1, always on; HDMI-A-2 and DP-1
+    -- are not VRR capable), so this only matters for unlisted outputs.
+    misc = { vrr = 2 },
 })
+
+-- ARLO-plus status pill (Steam launch wrapper). Native Wayland toplevels are
+-- not kept above fullscreen games by Qt's always-on-top hint; Hyprland's pin
+-- does. Scope this to the pill only: the map-filters window stays a normal
+-- window and must not be pinned over the game. Remove this block to uninstall.
+hl.window_rule({
+    name = "arlo-status-above",
+    match = { title = "^ARLO Status$" },
+    float = true,
+    pin = true,
+    monitor = "DP-2",
+    move = "10 90",
+})
+-- Click-through overlays only: they capture no input, so keeping them above
+-- the fullscreen game cannot steal clicks. The interactive "ARLO Map filters"
+-- window is deliberately not listed and stays a normal window.
+hl.window_rule({
+    name = "arlo-tooltip-above",
+    match = { title = "^ARLO$" },
+    float = true,
+    pin = true,
+    no_blur = true,
+    monitor = "DP-2",
+    move = "200 130",
+})
+hl.window_rule({
+    name = "arlo-map-pins-above",
+    match = { title = "^ARLO Map Pins$" },
+    float = true,
+    pin = true,
+    no_blur = true,
+    monitor = "DP-2",
+})
+
+-- F8/F9 replace the evdev hotkeys (they need the input group, which this setup
+-- does not add). arlo-ctl sends one line to the running overlay's socket.
+hl.bind("F8", hl.dsp.exec_cmd("~/.local/share/arlo-plus/integration/arlo-ctl toggle-map"),
+    { description = "Toggle ARLO map filters" })
+hl.bind("F9", hl.dsp.exec_cmd("~/.local/share/arlo-plus/integration/arlo-ctl find-item"),
+    { description = "Find last ARLO item on the map" })
+-- Alt+X scans the hovered item while ARC Raiders is focused (MetaForge-style).
+-- Outside the game arlo-alt-x keeps the previous Alt+X action (toggle maximize).
+hl.bind("ALT + X", hl.dsp.exec_cmd("~/.local/share/arlo-plus/integration/arlo-alt-x"),
+    { description = "Scan ARLO item under cursor" })

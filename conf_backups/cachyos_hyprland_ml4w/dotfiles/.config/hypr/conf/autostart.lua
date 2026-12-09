@@ -15,6 +15,9 @@ hl.on("hyprland.start", function ()
     -- The permanent shell is managed by systemd, not by a trial watcher.
     hl.exec_cmd('"' .. HOME .. '/.local/bin/desktop-stack" resume')
 
+    -- Spotify Soloist: disabled — headless player + UFW port swap not needed
+    -- hl.exec_cmd(HOME .. "/.local/bin/soloist-launch")
+
     -- Vitreus's own lock screen: a separate scene so that restarting the shell cannot unlock the session.
     -- PLEAMAR_SWAPCHAIN=1 is required on pleamar 0.4 or Hyprland kills the lock surface on the first lock.
     -- DRI_PRIME/VK_DRIVER_FILES keep it on the same AMD GPU as the main scene instead of the Intel iGPU.

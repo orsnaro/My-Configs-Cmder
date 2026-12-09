@@ -32,6 +32,14 @@ rsync -aL --delete --exclude='*.bak' --exclude='.git/' --exclude='__pycache__/' 
 rsync -aL --delete --exclude='*.bak' --exclude='.git/' --exclude='__pycache__/' --exclude='*.pyc' ~/.config/swaync/ "$DOT/swaync/"
 rsync -aL --delete --exclude='*.bak' --exclude='.git/' --exclude='__pycache__/' --exclude='*.pyc' --exclude='wallpapers/' ~/.config/ml4w/scripts/ "$DOT/ml4w/scripts/"
 rsync -aL --delete --exclude='*.bak' --exclude='.git/' --exclude='__pycache__/' --exclude='*.pyc' --exclude='wallpapers/' ~/.config/ml4w/settings/ "$DOT/ml4w/settings/"
+
+# Sherlock and the night-mode schedule are manual pieces outside the ML4W
+# snapshot: the launcher config, the timer/service, and the two scripts.
+mkdir -p "$DOT/sherlock" "$DOT/systemd/user"
+rsync -aL --delete --exclude='*.bak' ~/.config/sherlock/ "$DOT/sherlock/"
+cp -L -- ~/.config/systemd/user/sherlock.service \
+          ~/.config/systemd/user/nightmode-schedule.service \
+          ~/.config/systemd/user/nightmode-schedule.timer "$DOT/systemd/user/"
 rsync -aL --delete --exclude='*.bak' --exclude='.git/' --exclude='__pycache__/' --exclude='*.pyc' ~/.config/ml4w-dock/ "$DOT/ml4w-dock/" 2>/dev/null || true
 rsync -aL --delete --exclude='*.bak' --exclude='.git/' --exclude='__pycache__/' --exclude='*.pyc' ~/.config/ml4w-statusbar/ "$DOT/ml4w-statusbar/" 2>/dev/null || true
 rsync -aL --delete --exclude='*.bak' --exclude='.git/' --exclude='__pycache__/' --exclude='*.pyc' ~/.config/fastfetch/ "$DOT/fastfetch/" 2>/dev/null || true
@@ -40,6 +48,7 @@ rsync -aL --delete --exclude='*.bak' --exclude='.git/' --exclude='__pycache__/' 
 cp -a ~/.local/bin/hypr-switch-xkblayout ~/.local/bin/hypr-sysinfo ~/.local/bin/hypr-weather ~/.local/bin/hypr-current-xkblayout ~/.local/bin/qs-lazy-toggle "$LOC/bin/" 2>/dev/null || true
 cp -a ~/.local/bin/glaze-* "$LOC/bin/" 2>/dev/null || true
 cp -a ~/.local/bin/albion-data-watch "$LOC/bin/" 2>/dev/null || true
+cp -L -- ~/.local/bin/sherlock-launch ~/.local/bin/nightmode-schedule "$LOC/bin/" 2>/dev/null || true
 rm -f "$LOC/bin/cemu-mousepad.py" 2>/dev/null || true
 rsync -a --delete --exclude='.git/' --exclude='.github/' ~/.local/share/ml4w-dock/ "$LOC/share/ml4w-dock/" 2>/dev/null || true
 rsync -a --delete --exclude='.git/' --exclude='.github/' ~/.local/share/quickshell-overview/ "$LOC/share/quickshell-overview/" 2>/dev/null || true

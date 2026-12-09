@@ -30,5 +30,21 @@
         "args": {"default_skin_tone": "Simpsons", "icon": "face-smile-symbolic"},
         "priority": 1,
         "home": "Home"
+    },
+    {
+        "name": "Night Mode",
+        "alias": "night",
+        "type": "command",
+        "args": {
+            "commands": {
+                "Toggle Night Mode": {
+                    "icon": "cs-nightlight",
+                    "exec": "/home/narol/.local/bin/nightmode-schedule toggle",
+                    "search_string": "night;night light;nightlight;night mode;nightmode;toggle night;toggle night mode;toggle;blue light;bluelight;blue;blue filter;night filter;filter;eye;eyes;warm;warmth;tint;hyprsunset;temperature"
+                }
+            }
+        },
+        "priority": 2,
+        "home": "Search"
     }
 ]

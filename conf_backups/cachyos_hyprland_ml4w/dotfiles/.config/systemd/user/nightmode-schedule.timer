@@ -1,0 +1,21 @@
+[Unit]
+Description=Night-mode schedule edges and retries
+
+[Timer]
+# Two edges (19:00 on, 07:00 off) plus one retry 30 minutes after each edge.
+# Declarative: a failed run cannot break the schedule, systemd re-derives the
+# next elapse from these lines. Keep in sync with night.json start/stop; the
+# service passes the expected window so a mismatch is reported.
+OnCalendar=*-*-* 19:00:00
+OnCalendar=*-*-* 19:30:00
+OnCalendar=*-*-* 07:00:00
+OnCalendar=*-*-* 07:30:00
+# First run after login: 30 s (or immediately if the manager is older).
+OnStartupSec=30s
+# Replay a missed edge after power-off / suspend.
+Persistent=true
+# Coalesce with other timers' wake-ups (this is also the default).
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
