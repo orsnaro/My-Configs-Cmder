@@ -252,3 +252,59 @@ class DesktopTests(TestCase):
             return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
         with mock.patch('preview_desktop.subprocess.run', side_effect=compositor):
             self.assertTrue(self.module.prepare_preview(self.path, (6, {'0xaaa'}, '0xaaa')))
+
+    def test_prepare_preview_for_firefox_passes_firefox_spec_to_compositor(self) -> None:
+        calls = []
+        def compositor(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
+        with mock.patch('preview_desktop.subprocess.run', side_effect=compositor):
+            self.assertTrue(self.module.prepare_preview(self.path, (6, {'0xaaa'}, '0xaaa'), 'firefox.desktop'))
+        self.assertEqual(len(calls), 1)
+        code = calls[0][2]
+        self.assertIn('preview_id = "' + self.path.parent.name + '"', code)
+        self.assertIn('browser = "firefox.desktop"', code)
+        self.assertIn('invocation = "' + self.context.invocation_id + '"', code)
+
+    def test_firefox_startup_suspends_browser_rule_and_restores_it(self) -> None:
+        run = subprocess.run
+        fixture = Path(__file__).with_name('startup_fixture_firefox.lua')
+        def compositor(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            self.assertEqual(argv[:2], ['/usr/bin/hyprctl', 'eval'])
+            result = run(['/usr/bin/lua', str(fixture), argv[2]], capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
+        with mock.patch('preview_desktop.subprocess.run', side_effect=compositor):
+            self.assertTrue(self.module.prepare_preview(self.path, (6, {'0xaaa'}, '0xaaa'), 'firefox.desktop'))
+
+    def test_app_firefox_builds_entry_with_app_profile_and_file_uri(self) -> None:
+        self.assertTrue(hasattr(self.module, 'app_firefox'), 'Firefox app preview builder is missing')
+        import gi
+        gi.require_version('GioUnix', '2.0')
+        from gi.repository import GioUnix
+        entry = self.module.app_firefox(self.path)
+        cmdline = entry.get_commandline()
+        self.assertIn(self.module.APP_PROFILE, cmdline)
+        self.assertIn(self.path.as_uri(), cmdline)
+        self.assertTrue(cmdline.startswith(self.module.FIREFOX_BINARY))
+
+    def test_place_preview_firefox_matches_marker_and_rejects_wrong_windows(self) -> None:
+        marker = 'aerc Mail preview ' + self.path.parent.name
+        mail = {'address': '0xaaa', 'class': 'aerc-mail', 'workspace': {'id': 6},
+                'at': [0, 0], 'size': [500, 800], 'floating': False}
+        preview = {'address': '0xbbb', 'class': 'firefox', 'title': marker + ' - Mozilla Firefox',
+                   'workspace': {'id': 6}, 'at': [600, 0], 'size': [500, 800], 'floating': False}
+        with mock.patch('preview_desktop.window_clients', return_value=[mail, preview]), \
+                mock.patch('preview_desktop.subprocess.run', side_effect=AssertionError('No post-open dispatch')):
+            self.assertTrue(self.module.place_preview(self.path, (6, {'0xaaa'}, '0xaaa'), 'firefox.desktop'))
+        # Plain title without suffix also matches.
+        with mock.patch('preview_desktop.window_clients', return_value=[mail, preview | {'title': marker}]), \
+                mock.patch('preview_desktop.subprocess.run', side_effect=AssertionError('No post-open dispatch')):
+            self.assertTrue(self.module.place_preview(self.path, (6, {'0xaaa'}, '0xaaa'), 'firefox.desktop'))
+        # Different marker title/class are not accepted as the preview.
+        with mock.patch('preview_desktop.window_clients', return_value=[mail, preview | {'title': 'unrelated'}]), \
+                mock.patch('preview_desktop.subprocess.run', side_effect=AssertionError('No post-open dispatch')):
+            self.assertFalse(self.module.place_preview(self.path, (6, {'0xaaa'}, '0xaaa'), 'firefox.desktop'))
+        with mock.patch('preview_desktop.window_clients', return_value=[mail, preview | {'class': 'firefox.webapp-abcd'}]), \
+                mock.patch('preview_desktop.subprocess.run', side_effect=AssertionError('No post-open dispatch')):
+            self.assertFalse(self.module.place_preview(self.path, (6, {'0xaaa'}, '0xaaa'), 'firefox.desktop'))

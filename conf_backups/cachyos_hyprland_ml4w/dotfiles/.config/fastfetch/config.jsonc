@@ -26,10 +26,6 @@
     },
     "modules": [
         {
-            "symbol": "circle",
-            "type": "colors"
-        },
-        {
             "color": {
                 "at": "#666666",
                 "host": "#ff8a8a",
@@ -62,6 +58,7 @@
             "type": "wm"
         },
         {
+            "format": "{?days}{days} days, {?}{?hours}{hours} hours, {?}{minutes} minutes",
             "key": "",
             "keyColor": "#d2b45f",
             "type": "uptime"
@@ -73,7 +70,7 @@
             "type": "command"
         },
         {
-            "format": "{name~11}",
+            "format": "{name}",
             "hideType": "integrated",
             "key": "󰍛",
             "keyColor": "#d2a8ff",
@@ -86,24 +83,28 @@
             "type": "memory"
         },
         {
-            "key": "󰋊 1",
+            "key": "󰋊",
             "keyColor": "#71b7ff",
-            "text": "df -B1 --output=source,used,size / /boot /run/media/narol/shared_across_os | awk 'NR>1 {u+=$2; t+=$3} END {printf \"free %.2f GiB (%d%%)\", (t-u)/1024/1024/1024, u/t*100}'",
+            "text": "df -B1 --output=avail / 2>/dev/null | awk 'NR>1 {a=$1} END {if (NR<2) printf \"unavailable (LIN)\"; else printf \"%.2f GiB free (LIN)\", a/1024/1024/1024}'",
             "type": "command"
         },
         {
-            "folders": "/run/media/narol/system",
-            "format": "free {size-free} ({size-percentage})",
-            "key": "󰋊 2",
+            "key": "󰋊",
             "keyColor": "#71b7ff",
-            "type": "disk"
+            "text": "df -B1 --output=avail /run/media/narol/system 2>/dev/null | awk 'NR>1 {a=$1} END {if (NR<2) printf \"unavailable (WIN)\"; else printf \"%.2f GiB free (WIN)\", a/1024/1024/1024}'",
+            "type": "command"
         },
         {
-            "folders": "/run/media/narol/HDD",
-            "format": "free {size-free} ({size-percentage})",
-            "key": "󰋊 3",
+            "key": "󰋊",
             "keyColor": "#71b7ff",
-            "type": "disk"
+            "text": "df -B1 --output=avail /run/media/narol/shared_across_os 2>/dev/null | awk 'NR>1 {a=$1} END {if (NR<2) printf \"unavailable (SHR-partition)\"; else printf \"%.2f GiB free (SHR-partition)\", a/1024/1024/1024}'",
+            "type": "command"
+        },
+        {
+            "key": "󰋊",
+            "keyColor": "#71b7ff",
+            "text": "df -B1 --output=avail /run/media/narol/HDD 2>/dev/null | awk 'NR>1 {a=$1} END {if (NR<2) printf \"unavailable (HDD)\"; else printf \"%.2f GiB free (HDD)\", a/1024/1024/1024}'",
+            "type": "command"
         },
         {
             "key": "",

@@ -33,15 +33,16 @@
 }
 
 .floating-notifications.background .notification-row .notification-background .notification {
-  background: rgba(84, 84, 84, 0.65); /* @base; */
+  background: @surface_container;
   border-radius: 10px;
-  border: 2px solid @primary;
-  margin: 5px 10px;
-  padding: 14px;
+  border: 1px solid @outline_variant;
+  border-left: 3px solid @primary;
+  margin: 4px 8px;
+  padding: 10px;
 }
 
 .floating-notifications.background .notification-row .notification-background .notification.critical {
-  border: 2px solid @error;
+  border-color: @error;
 }
 
 .floating-notifications.background
@@ -49,7 +50,7 @@
   .notification-background
   .notification
   .notification-content {
-  margin: 1.2rem;
+  margin: 0.82rem;
 }
 
 .floating-notifications.background
@@ -58,52 +59,51 @@
   .notification
   > *:last-child
   > * {
-  min-height: 2.4em;
+  min-height: 1.27em;
 }
 
-.floating-notifications.background
-  .notification-row
-  .notification-background
-  .notification
-  > *:last-child
-  > *
-  .notification-action {
-  border-radius: 0.5rem;
-  background-color: alpha(@crust, 0.95);
-  margin: 0.4rem;
+.floating-notifications.background .notification-action {
+  border-radius: 0.4rem;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  color: @primary;
+  margin: 0.2rem;
+  padding: 3px 9px;
+  min-height: 0;
+  font-size: 0.77rem;
   border: 1px solid transparent;
 }
 
-.floating-notifications.background
-  .notification-row
-  .notification-background
-  .notification
-  > *:last-child
-  > *
-  .notification-action:hover {
-  background-color: @hover;
+.floating-notifications.background .notification-action label {
+  color: @primary;
+  font-size: 0.77rem;
+}
+
+.floating-notifications.background .notification-action:hover {
+  background-color: @hovercolor;
   border: 1px solid @primary;
 }
 
-.floating-notifications.background
-  .notification-row
-  .notification-background
-  .notification
-  > *:last-child
-  > *
-  .notification-action:active {
+.floating-notifications.background .notification-action:active {
   background-color: @primary;
+  color: @text;
+}
+
+.floating-notifications.background .notification-action:active label {
   color: @text;
 }
 
 
 .summary {
-  font-weight: 800;
-  font-size: 1rem;
+  font-weight: 600;
+  font-size: 0.98rem;
 }
 
 .body {
-  font-size: 0.8rem;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: @on_surface_variant;
 }
 
 .floating-notifications.background
@@ -115,7 +115,7 @@
   color: @text;
   background-color: alpha(#fff, 0.5);
   margin: 0px;
-  padding: 4px;
+  padding: 3px;
 }
 
 .floating-notifications.background
@@ -141,3 +141,4 @@
 .notification.normal progress {
   background-color: @primary;
 }
+

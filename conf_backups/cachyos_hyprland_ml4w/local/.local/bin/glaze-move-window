@@ -13,8 +13,14 @@ case "$direction" in
 esac
 
 active=$(hyprctl activewindow -j)
-monitor_id=$(jq -r '.monitor // empty' <<< "$active")
+read -r fullscreen monitor_id address < <(jq -r '[(.fullscreen // 0), (.monitor // ""), (.address // "")] | @tsv' <<< "$active")
 [[ -n $monitor_id ]] || exit 0
+
+# ALT+X maximize has no tiling slot, so Hyprland refuses directional moves.
+# Clear only that state; true fullscreen (2) is deliberately kept.
+if [[ $fullscreen == 1 ]]; then
+    hyprctl dispatch "hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"unset\", window = \"address:$address\" })" >/dev/null
+fi
 
 if [[ $mode == monitor ]]; then
     target=$(hyprctl monitors -j | jq -r --argjson id "$monitor_id" --arg direction "$direction" '

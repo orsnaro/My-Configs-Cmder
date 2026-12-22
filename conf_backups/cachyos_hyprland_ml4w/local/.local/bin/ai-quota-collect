@@ -1,0 +1,1584 @@
+#!/usr/bin/env python3
+"""Collect AI subscription quota into ~/.cache/ai-quota.json.
+
+Short-lived, stdlib-only, no daemon. Credentials are read in-memory only:
+never logged, never written to cache, never passed via argv, never refreshed.
+"""
+
+from __future__ import annotations
+
+import base64
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+HOME = Path.home()
+XDG_DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
+XDG_STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state")
+GPT_PREFS_PATH = XDG_STATE_HOME / "ai-quota-prefs.json"
+CACHE_PATH = HOME / ".cache/ai-quota.json"
+LOCK_PATH = HOME / ".cache/ai-quota.lock"
+DB_PATH = XDG_DATA_HOME / "opencode/opencode.db"
+AUTH_JSON_CANDIDATES = (
+    XDG_DATA_HOME / "opencode/auth.json",
+    HOME / ".config/opencode/auth.json",
+)
+GO_USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
+WHAM_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
+HTTP_TIMEOUT_SEC = 10.0
+MIN_INTERVAL_SEC = 30.0
+
+HttpGet = Callable[[str, str], "tuple[int | None, dict[str, Any]]"]
+
+Window = dict[str, Any]
+ProviderResult = dict[str, Any]
+
+
+def _unavailable(error: str, now: float | None = None) -> ProviderResult:
+    return {
+        "status": "unavailable",
+        "plan": None,
+        "windows": [],
+        "fetched_at": time.time() if now is None else now,
+        "error": error,
+    }
+
+
+def _gpt_failure(error: str, now: float | None = None) -> ProviderResult:
+    result = _unavailable(error, now)
+    result.update({"accounts": [], "discovered": [], "discovery_ok": False})
+    return result
+
+
+def _window(
+    window_id: str,
+    used_percent: float,
+    reset_at: float | None,
+    limit_window_seconds: int | None,
+) -> Window:
+    return {
+        "id": window_id,
+        "used_percent": float(used_percent),
+        "reset_at": reset_at,
+        "limit_window_seconds": limit_window_seconds,
+    }
+
+
+def _parse_instant(value: Any) -> float | None:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value:
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    return None
+
+
+def _http_get_json(
+    url: str, token: str, headers: dict[str, str] | None = None
+) -> tuple[int | None, dict[str, Any]]:
+    req = urllib.request.Request(url, method="GET")
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", "application/json")
+    req.add_header("User-Agent", "curl/8.5.0")
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SEC) as resp:
+            body = resp.read().decode("utf-8", "replace")
+            data = json.loads(body)
+            return resp.status, data if isinstance(data, dict) else {}
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+    except Exception:  # noqa: BLE001 - collector must degrade, not crash
+        return None, {}
+
+
+def _read_sqlite_credentials(
+    integration_id: str, db_path: Path | None = None
+) -> tuple[list[tuple[str | None, str | None, dict[str, Any], bool]], bool]:
+    """Stored credentials plus whether the OpenCode store was readable.
+
+    Each row is (connection_id, label, value, active). The `active` column
+    marks the account OpenCode currently uses for the integration; if a
+    future store drops it, fall back to the legacy column set, all inactive.
+    """
+    path = db_path or DB_PATH
+    if not path.is_file():
+        return [], False
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        try:
+            try:
+                rows = con.execute(
+                    "SELECT id, label, value, active FROM credential"
+                    " WHERE integration_id = ? ORDER BY active DESC, rowid ASC",
+                    (integration_id,),
+                ).fetchall()
+                has_active = True
+            except sqlite3.Error:
+                rows = con.execute(
+                    "SELECT id, label, value FROM credential WHERE integration_id = ?"
+                    " ORDER BY rowid ASC",
+                    (integration_id,),
+                ).fetchall()
+                has_active = False
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError):
+        return [], False
+    out: list[tuple[str | None, str | None, dict[str, Any], bool]] = []
+    for row in rows:
+        if has_active:
+            connection_id, label, raw, active_flag = row
+        else:
+            connection_id, label, raw = row
+            active_flag = 0
+        if not isinstance(raw, str):
+            return out, False
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return out, False
+        if not isinstance(data, dict):
+            return out, False
+        out.append(
+            (
+                connection_id
+                if isinstance(connection_id, str) and connection_id
+                else None,
+                label if isinstance(label, str) and label else None,
+                data,
+                active_flag is True or active_flag == 1,
+            )
+        )
+    return out, True
+
+
+def _sqlite_credentials(
+    integration_id: str, db_path: Path | None = None
+) -> list[tuple[str | None, str | None, dict[str, Any], bool]]:
+    """All stored credentials for an integration, active rows first."""
+    return _read_sqlite_credentials(integration_id, db_path)[0]
+
+
+def _sqlite_active_credential(
+    integration_id: str, db_path: Path | None = None
+) -> dict[str, Any] | None:
+    rows = _sqlite_credentials(integration_id, db_path)
+    return rows[0][2] if rows else None
+
+
+def _auth_json_entry(provider: str) -> dict[str, Any] | None:
+    for path in AUTH_JSON_CANDIDATES:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get(provider), dict):
+            return data[provider]
+    return None
+
+
+def _clean_token(value: Any) -> str | None:
+    if isinstance(value, str):
+        token = value.strip()
+        if token and " " not in token and "\t" not in token and len(token) > 10:
+            return token
+    return None
+
+
+def load_go_token(
+    env: dict[str, str] | None = None, db_path: Path | None = None
+) -> str | None:
+    env = os.environ if env is None else env
+    token = _clean_token(env.get("OPENCODE_API_KEY"))
+    if token:
+        return token
+    entry = _auth_json_entry("opencode-go")
+    if entry:
+        token = _clean_token(entry.get("key") or entry.get("access"))
+        if token:
+            return token
+    cred = _sqlite_active_credential("opencode-go", db_path)
+    if cred:
+        return _clean_token(cred.get("key") or cred.get("access"))
+    return None
+
+
+_GO_METER_IDS = (
+    ("rolling", "5h", 18000),
+    ("weekly", "weekly", 604800),
+    ("monthly", "monthly", None),
+)
+
+
+def _go_window_id_from_name(name: str) -> str:
+    low = name.lower()
+    if "5" in low or "rolling" in low:
+        return "5h"
+    if "week" in low:
+        return "weekly"
+    if "month" in low:
+        return "monthly"
+    return "-".join(low.split()) or "window"
+
+
+def parse_go_payload(data: dict[str, Any], now: float) -> ProviderResult:
+    windows: list[Window] = []
+    plan = data.get("plan") if isinstance(data.get("plan"), str) else None
+    usage = data.get("usage")
+    if isinstance(usage, dict):
+        for key, window_id, seconds in _GO_METER_IDS:
+            meter = usage.get(key)
+            if isinstance(meter, dict) and isinstance(meter.get("percent"), (int, float)):
+                windows.append(
+                    _window(
+                        window_id,
+                        float(meter["percent"]),
+                        _parse_instant(meter.get("resetsAt") or meter.get("reset_at")),
+                        seconds,
+                    )
+                )
+    elif isinstance(data.get("windows"), list):
+        for item in data["windows"]:
+            if not isinstance(item, dict):
+                continue
+            percent = item.get("usagePercent", item.get("percent", item.get("used_percent")))
+            if not isinstance(percent, (int, float)):
+                continue
+            reset_at = _parse_instant(item.get("resetsAt") or item.get("reset_at"))
+            if reset_at is None and isinstance(item.get("resetInSec"), (int, float)):
+                reset_at = now + float(item["resetInSec"])
+            seconds = {"5h": 18000, "weekly": 604800}.get(
+                _go_window_id_from_name(str(item.get("name", "")))
+            )
+            windows.append(
+                _window(
+                    _go_window_id_from_name(str(item.get("name", ""))),
+                    float(percent),
+                    reset_at,
+                    seconds,
+                )
+            )
+    if not windows:
+        return _unavailable("bad-payload", now)
+    return {
+        "status": "ok",
+        "plan": plan,
+        "windows": windows,
+        "fetched_at": now,
+        "error": None,
+    }
+
+
+def fetch_go(token: str | None, http_get: HttpGet = _http_get_json) -> ProviderResult:
+    now = time.time()
+    if not token or not token.strip():
+        return _unavailable("no-credential", now)
+    status, data = http_get(GO_USAGE_URL, token or "")
+    if status != 200:
+        return _unavailable(f"http_{status}", now)
+    return parse_go_payload(data, now)
+
+
+def _num(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def jwt_claims(token: str) -> dict[str, Any]:
+    """Decode (do not verify) a JWT payload; identity metadata only."""
+    try:
+        parts = token.split(".")
+        segment = parts[1] if len(parts) > 1 else ""
+        padded = segment + "=" * (-len(segment) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001 - malformed token means no claims
+        return {}
+
+
+def _clean_id(value: Any) -> str | None:
+    if isinstance(value, str):
+        text = value.strip()
+        if text:
+            return text
+    return None
+
+
+def _make_cred(
+    access: Any,
+    account_id: Any,
+    expires_ms: Any,
+    label: str | None = None,
+    user_id: Any = None,
+    connection_id: Any = None,
+    source: str | None = None,
+    active_in_opencode: bool = False,
+) -> dict[str, Any] | None:
+    token = _clean_token(access)
+    if not token:
+        return None
+    claims = jwt_claims(token)
+    auth_claim = claims.get("https://api.openai.com/auth")
+    auth_claim = auth_claim if isinstance(auth_claim, dict) else {}
+    claim_account = auth_claim.get("chatgpt_account_id")
+    if not (isinstance(claim_account, str) and claim_account):
+        claim_account = claims.get("chatgpt_account_id")
+    claim_user = None
+    for candidate in (
+        auth_claim.get("chatgpt_user_id"),
+        auth_claim.get("user_id"),
+        auth_claim.get("chatgpt_account_user_id"),
+        claims.get("chatgpt_user_id"),
+        claims.get("user_id"),
+    ):
+        claim_user = _clean_id(candidate)
+        if claim_user:
+            break
+    explicit_account = _clean_id(account_id)
+    if not (isinstance(account_id, str) and account_id):
+        account_id = claim_account
+        if not (isinstance(account_id, str) and account_id):
+            account_id = claims.get("chatgpt_account_id")
+    if not isinstance(expires_ms, (int, float)):
+        exp = claims.get("exp")
+        expires_ms = float(exp) * 1000 if isinstance(exp, (int, float)) else None
+    if isinstance(account_id, bool):
+        account_id = None
+    elif isinstance(account_id, int):
+        account_id = str(account_id)
+    elif isinstance(account_id, float):
+        account_id = str(int(account_id)) if account_id.is_integer() else str(account_id)
+    explicit_user = _clean_id(user_id)
+    identity_conflict = bool(
+        (explicit_account and claim_account and explicit_account != _clean_id(claim_account))
+        or (explicit_user and claim_user and explicit_user != claim_user)
+    )
+    resolved_user = explicit_user or claim_user
+    return {
+        "access_token": token,
+        "account_id": account_id if isinstance(account_id, str) and account_id else None,
+        "expires_ms": float(expires_ms) if isinstance(expires_ms, (int, float)) else None,
+        "label": label,
+        "user_id": resolved_user,
+        "connection_id": _clean_id(connection_id),
+        "source": source if isinstance(source, str) and source else None,
+        "identity_conflict": identity_conflict,
+        "active_in_opencode": active_in_opencode is True,
+    }
+
+
+def _cred_from_entry(
+    entry: dict[str, Any],
+    label: str | None = None,
+    connection_id: str | None = None,
+    source: str | None = None,
+    active_in_opencode: bool = False,
+) -> dict[str, Any] | None:
+    metadata = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
+    account_id = (
+        entry.get("accountId")
+        or entry.get("account_id")
+        or (metadata.get("accountID") if isinstance(metadata, dict) else None)
+    )
+    user_id = None
+    for container in (entry, metadata):
+        if not isinstance(container, dict):
+            continue
+        for field in (
+            "userId",
+            "userID",
+            "user_id",
+            "chatgpt_user_id",
+            "chatgptUserId",
+            "chatgpt_account_user_id",
+            "chatgptAccountUserId",
+        ):
+            value = _clean_id(container.get(field))
+            if value:
+                user_id = value
+                break
+        if user_id:
+            break
+    return _make_cred(
+        entry.get("access") or entry.get("access_token"),
+        account_id,
+        entry.get("expires"),
+        label=label,
+        user_id=user_id,
+        connection_id=connection_id,
+        source=source,
+        active_in_opencode=active_in_opencode,
+    )
+
+
+def load_gpt_credentials_with_status(
+    env: dict[str, str] | None = None,
+    db_path: Path | None = None,
+    codex_path: Path | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Every distinct GPT credential plus OpenCode store readability."""
+    env = os.environ if env is None else env
+    candidates: list[dict[str, Any]] = []
+
+    def add(cred: dict[str, Any] | None) -> None:
+        if cred:
+            candidates.append(cred)
+
+    raw_env = env.get("OPENCODE_AUTH_CONTENT")
+    if raw_env:
+        try:
+            parsed = json.loads(raw_env)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("openai"), dict):
+            add(_cred_from_entry(parsed["openai"], label="env", source="env"))
+    env_token = _clean_token(env.get("CHATGPT_ACCESS_TOKEN"))
+    if env_token:
+        add(
+            _make_cred(
+                env_token,
+                env.get("CHATGPT_ACCOUNT_ID"),
+                None,
+                label="env",
+                user_id=env.get("CHATGPT_USER_ID"),
+                source="env",
+            )
+        )
+    entry = _auth_json_entry("openai")
+    if entry:
+        add(_cred_from_entry(entry, label="auth.json", source="auth.json"))
+    path = codex_path or (
+        Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "auth.json"
+    )
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            data = None
+        tokens = data.get("tokens") if isinstance(data, dict) else None
+        if isinstance(tokens, dict):
+            add(
+                _make_cred(
+                    tokens.get("access_token"),
+                    tokens.get("account_id"),
+                    tokens.get("expires"),
+                    label="codex",
+                    user_id=tokens.get("user_id") or tokens.get("chatgpt_user_id"),
+                    source="codex",
+                )
+            )
+    sqlite_rows, discovery_ok = _read_sqlite_credentials("openai", db_path)
+    for connection_id, label, cred_row, active_flag in sqlite_rows:
+        add(
+            _cred_from_entry(
+                cred_row,
+                label=label,
+                connection_id=connection_id,
+                source="opencode",
+                active_in_opencode=active_flag,
+            )
+        )
+    unique: list[dict[str, Any]] = []
+    seen: dict[str, int] = {}
+    for cred in candidates:
+        key = hashlib.sha256(cred["access_token"].encode()).hexdigest()
+        if key not in seen:
+            seen[key] = len(unique)
+            unique.append(cred)
+            continue
+        existing = unique[seen[key]]
+        for field in ("account_id", "user_id", "connection_id"):
+            if not existing.get(field) and cred.get(field):
+                existing[field] = cred[field]
+            elif (
+                existing.get(field)
+                and cred.get(field)
+                and existing[field] != cred[field]
+            ):
+                existing["identity_conflict"] = True
+        if cred.get("source") == "opencode" and existing.get("source") != "opencode":
+            existing["source"] = "opencode"
+            if isinstance(cred.get("label"), str):
+                existing["label"] = cred["label"]
+        elif not existing.get("source") and cred.get("source"):
+            existing["source"] = cred["source"]
+        if cred.get("identity_conflict"):
+            existing["identity_conflict"] = True
+        if cred.get("active_in_opencode") is True:
+            existing["active_in_opencode"] = True
+    return unique, discovery_ok
+
+
+def load_gpt_credentials(
+    env: dict[str, str] | None = None,
+    db_path: Path | None = None,
+    codex_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Every distinct GPT credential from all sources, active/store order."""
+    return load_gpt_credentials_with_status(
+        env=env, db_path=db_path, codex_path=codex_path
+    )[0]
+
+
+def load_gpt_credential(
+    env: dict[str, str] | None = None,
+    db_path: Path | None = None,
+    codex_path: Path | None = None,
+) -> dict[str, Any] | None:
+    candidates = load_gpt_credentials(env=env, db_path=db_path, codex_path=codex_path)
+    if not candidates:
+        return None
+    # First non-expiring candidate wins; an expired first-found credential
+    # must not shadow later sources. If all are expired, return the first so
+    # fetch_gpt reports "expired" accurately.
+    now_ms = time.time() * 1000
+    for cred in candidates:
+        expires = cred.get("expires_ms")
+        if not isinstance(expires, (int, float)) or float(expires) > now_ms + 60000:
+            return cred
+    return candidates[0]
+
+
+def _wham_window_id(seconds: int | None) -> str:
+    if seconds == 18000:
+        return "5h"
+    if seconds == 604800:
+        return "weekly"
+    if seconds:
+        return f"{seconds // 60}m"
+    return "window"
+
+
+def parse_wham_payload(data: dict[str, Any], now: float) -> ProviderResult:
+    windows: list[Window] = []
+    plan = data.get("plan_type") if isinstance(data.get("plan_type"), str) else None
+    rate_limit = data.get("rate_limit")
+    if isinstance(rate_limit, dict):
+        for slot in ("primary_window", "secondary_window"):
+            item = rate_limit.get(slot)
+            if not isinstance(item, dict):
+                continue
+            percent = _num(item.get("used_percent", item.get("percent")))
+            if percent is None:
+                continue
+            seconds_raw = _num(item.get("limit_window_seconds"))
+            if seconds_raw is None and isinstance(item.get("window_minutes"), (int, float)):
+                seconds_raw = float(item["window_minutes"]) * 60
+            reset_at = _parse_instant(item.get("reset_at") or item.get("resetsAt"))
+            if reset_at is None and isinstance(item.get("reset_after_seconds"), (int, float)):
+                reset_at = now + float(item["reset_after_seconds"])
+            seconds = int(seconds_raw) if seconds_raw else None
+            windows.append(_window(_wham_window_id(seconds), percent, reset_at, seconds))
+    else:
+        for key, window_id, seconds in (
+            ("five_hour", "5h", 18000),
+            ("weekly", "weekly", 604800),
+        ):
+            item = data.get(key)
+            if not isinstance(item, dict):
+                continue
+            left = _num(item.get("percent_left"))
+            if left is None:
+                continue
+            windows.append(
+                _window(
+                    window_id,
+                    100.0 - left,
+                    _parse_instant(item.get("reset_at") or item.get("resetsAt")),
+                    seconds,
+                )
+            )
+    if not windows:
+        return _unavailable("bad-payload", now)
+    return {"status": "ok", "plan": plan, "windows": windows, "fetched_at": now, "error": None}
+
+
+def fetch_gpt(
+    cred: dict[str, Any] | None = None,
+    http_get: Callable[..., tuple[int | None, dict[str, Any]]] = _http_get_json,
+    now: float | None = None,
+) -> ProviderResult:
+    now = time.time() if now is None else now
+    if not cred:
+        return _unavailable("no-credential", now)
+    token = cred.get("access_token")
+    if not isinstance(token, str) or not token.strip():
+        return _unavailable("no-credential", now)
+    expires_ms = cred.get("expires_ms")
+    if isinstance(expires_ms, (int, float)) and float(expires_ms) <= (now + 60) * 1000:
+        return _unavailable("expired", now)
+    headers = {
+        "User-Agent": "codex_cli_rs/0.0.0 (Linux; x86_64)",
+        "Originator": "codex_cli_rs",
+    }
+    account_id = cred.get("account_id")
+    if isinstance(account_id, str) and account_id:
+        headers["ChatGPT-Account-Id"] = account_id
+    status, data = http_get(WHAM_USAGE_URL, token, headers)
+    if status != 200:
+        return _unavailable(f"http_{status}", now)
+    return parse_wham_payload(data, now)
+
+
+def _load_prefs(path: Path | None = None) -> tuple[dict[str, Any], bool]:
+    """Read prefs; missing file is valid legacy prefs, malformed fails closed."""
+    target = path or GPT_PREFS_PATH
+    try:
+        text = target.read_text()
+    except FileNotFoundError:
+        return {}, True
+    except (OSError, ValueError):
+        return {}, False
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}, False
+    if not isinstance(data, dict):
+        return {}, False
+    if "tracking_version" in data:
+        version = data.get("tracking_version")
+        if (
+            isinstance(version, bool)
+            or not isinstance(version, (int, float))
+            or version != 1
+        ):
+            return {}, False
+        if not isinstance(data.get("tracked_accounts"), dict):
+            return {}, False
+    for field in ("tracked_accounts", "gpt_accounts", "account_aliases", "providers"):
+        if field in data and not isinstance(data[field], dict):
+            return {}, False
+    tracked = data.get("tracked_accounts")
+    if isinstance(tracked, dict) and any(
+        not isinstance(k, str) or not isinstance(v, bool)
+        for k, v in tracked.items()
+    ):
+        return {}, False
+    gpt = data.get("gpt_accounts")
+    if isinstance(gpt, dict) and any(
+        not isinstance(k, str) or not isinstance(v, bool)
+        for k, v in gpt.items()
+    ):
+        return {}, False
+    aliases = data.get("account_aliases")
+    if isinstance(aliases, dict) and any(
+        not isinstance(k, str) or not isinstance(v, str)
+        for k, v in aliases.items()
+    ):
+        return {}, False
+    providers = data.get("providers")
+    if isinstance(providers, dict) and any(
+        not isinstance(k, str) or not isinstance(v, bool)
+        for k, v in providers.items()
+    ):
+        return {}, False
+    return data, True
+
+
+def _load_gpt_prefs(path: Path | None = None) -> dict[str, Any]:
+    target = path or GPT_PREFS_PATH
+    try:
+        data = json.loads(target.read_text())
+    except (OSError, ValueError):
+        return {}
+    prefs = data.get("gpt_accounts") if isinstance(data, dict) else None
+    return prefs if isinstance(prefs, dict) else {}
+
+
+def _opaque_identity_key(kind: str, *parts: str) -> str:
+    material = "\0".join((kind, *parts)).encode("utf-8")
+    return "id:" + hashlib.sha256(material).hexdigest()
+
+
+def _gpt_identity_key(cred: dict[str, Any], index: int) -> str:
+    account_id = _clean_id(cred.get("account_id"))
+    user_id = _clean_id(cred.get("user_id"))
+    connection_id = _clean_id(cred.get("connection_id"))
+    if cred.get("identity_conflict"):
+        account_id = None
+        user_id = None
+    if account_id:
+        if user_id:
+            return _opaque_identity_key("account-user", account_id, user_id)
+        if connection_id:
+            return _opaque_identity_key("account-connection", account_id, connection_id)
+        if cred.get("source"):
+            token = cred.get("access_token")
+            if isinstance(token, str) and token:
+                return _opaque_identity_key("account-credential", account_id, token)
+            return _opaque_identity_key("account", account_id)
+        return f"acct:{account_id}"
+    if connection_id:
+        return _opaque_identity_key("connection", connection_id)
+    if user_id:
+        token = cred.get("access_token")
+        if isinstance(token, str) and token:
+            return _opaque_identity_key("user-credential", user_id, token)
+        return _opaque_identity_key("user", user_id)
+    token = cred.get("access_token")
+    if isinstance(token, str) and token:
+        return "tok:" + hashlib.sha256(token.encode()).hexdigest()
+    return f"idx:{index}"
+
+
+def _gpt_groups(
+    creds: list[dict[str, Any]] | None,
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    groups: list[tuple[str, list[dict[str, Any]]]] = []
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for index, cred in enumerate(creds or []):
+        identity = cred if isinstance(cred, dict) else {}
+        key = _gpt_identity_key(identity, index)
+        if key not in grouped:
+            grouped[key] = []
+            groups.append((key, grouped[key]))
+        grouped[key].append(cred)
+    return groups
+
+
+def _gpt_display(group: list[Any]) -> tuple[Any, str | None]:
+    label = None
+    source = None
+    for cred in group:
+        if not isinstance(cred, dict):
+            continue
+        if label is None and isinstance(cred.get("label"), str):
+            label = cred["label"]
+        if source is None and isinstance(cred.get("source"), str) and cred["source"]:
+            source = cred["source"]
+    for cred in group:
+        if isinstance(cred, dict) and cred.get("source") == "opencode":
+            source = "opencode"
+            if isinstance(cred.get("label"), str):
+                label = cred["label"]
+                break
+    return label, source
+
+
+def _legacy_pill_keys(cred: Any) -> list[str]:
+    if not isinstance(cred, dict):
+        return []
+    legacy_keys: list[str] = []
+    account_id = _clean_id(cred.get("account_id"))
+    if account_id and not cred.get("identity_conflict"):
+        legacy_keys.append(f"acct:{account_id}")
+    token = cred.get("access_token")
+    if isinstance(token, str) and token:
+        legacy_keys.append("tok:" + hashlib.sha256(token.encode()).hexdigest())
+    return legacy_keys
+
+
+def _gpt_pill(
+    key: str,
+    group: list[Any],
+    prefs: dict[str, Any],
+    shared_legacy: set[str] | None = None,
+) -> bool:
+    if key in prefs:
+        return prefs.get(key) is not False
+    values: set[bool] = set()
+    for cred in group:
+        for legacy_key in _legacy_pill_keys(cred):
+            if shared_legacy and legacy_key in shared_legacy:
+                continue
+            if isinstance(prefs.get(legacy_key), bool):
+                values.add(bool(prefs[legacy_key]))
+    if len(values) == 1:
+        return next(iter(values))
+    return True
+
+
+def _weekly_used(acc: ProviderResult) -> float:
+    for window in acc.get("windows", []):
+        if (
+            isinstance(window, dict)
+            and window.get("id") == "weekly"
+            and isinstance(window.get("used_percent"), (int, float))
+        ):
+            return float(window["used_percent"])
+    return -1.0
+
+
+def fetch_gpt_accounts(
+    creds: list[dict[str, Any]] | None = None,
+    http_get: Callable[..., tuple[int | None, dict[str, Any]]] = _http_get_json,
+    now: float | None = None,
+    prefs: dict[str, Any] | None = None,
+    tracking: set[str] | None = None,
+    discovery_ok: bool = True,
+) -> ProviderResult:
+    """Fetch tracked GPT accounts; discovered lists every known identity."""
+    now = time.time() if now is None else now
+    groups = _gpt_groups(creds)
+
+    def _group_active(group: list[Any]) -> bool:
+        return any(
+            isinstance(c, dict) and c.get("active_in_opencode") is True for c in group
+        )
+
+    discovered = []
+    legacy_groups: dict[str, set[str]] = {}
+    for key, group in groups:
+        label, source = _gpt_display(group)
+        discovered.append(
+            {"key": key, "label": label, "source": source, "active": _group_active(group)}
+        )
+        for cred in group:
+            for legacy_key in _legacy_pill_keys(cred):
+                legacy_groups.setdefault(legacy_key, set()).add(key)
+    shared_legacy = {
+        legacy_key
+        for legacy_key, owners in legacy_groups.items()
+        if len(owners) > 1
+    }
+    if isinstance(tracking, dict):
+        tracked = {k for k, v in tracking.items() if v is True}
+    else:
+        tracked = None if tracking is None else set(tracking)
+    selected = [
+        (key, group)
+        for key, group in groups
+        if tracked is None or key in tracked
+    ]
+
+    def _rank(res: ProviderResult) -> int:
+        return {"ok": 0, "stale": 1}.get(str(res.get("status")), 2)
+
+    def _expired(cred: Any) -> bool:
+        if not isinstance(cred, dict):
+            return False
+        expires = cred.get("expires_ms")
+        return isinstance(expires, (int, float)) and float(expires) <= (now + 60) * 1000
+
+    if prefs is None:
+        prefs = _load_gpt_prefs()
+    if isinstance(prefs.get("gpt_accounts"), dict):
+        prefs = prefs["gpt_accounts"]
+    # The same account can be stored in several connections (e.g. re-login via
+    # another method). Collapse confirmed identities before quota requests and
+    # fall back to the next connection if the preferred one fails.
+    accounts: list[ProviderResult] = []
+    for key, group in selected:
+        first_label, _source = _gpt_display(group)
+        best: ProviderResult | None = None
+        for cred in sorted(group, key=_expired):
+            result = fetch_gpt(cred, http_get=http_get, now=now)
+            result["label"] = first_label
+            if best is None or _rank(result) < _rank(best):
+                best = result
+            if result.get("status") == "ok":
+                break
+        if best is None:
+            best = fetch_gpt(None, http_get=http_get, now=now)
+            best["label"] = first_label
+        best["key"] = key
+        best["pill"] = _gpt_pill(key, group, prefs, shared_legacy)
+        best["active"] = _group_active(group)
+        accounts.append(best)
+
+    def _result(payload: dict[str, Any]) -> ProviderResult:
+        return {
+            **payload,
+            "discovered": discovered,
+            "discovery_ok": bool(discovery_ok),
+        }
+
+    ok = [a for a in accounts if a.get("status") == "ok"]
+    enabled_ok = [a for a in ok if a.get("pill") is not False]
+    if ok and not enabled_ok:
+        return _result({
+            "status": "ok",
+            "plan": ok[0].get("plan"),
+            "windows": [],
+            "fetched_at": now,
+            "error": None,
+            "accounts": accounts,
+        })
+    if not ok:
+        error = accounts[0].get("error") if accounts else (
+            "no-tracked-accounts" if tracking is not None else "no-credential"
+        )
+        return _result({
+            "status": "unavailable",
+            "plan": None,
+            "windows": [],
+            "fetched_at": now,
+            "error": error,
+            "accounts": accounts,
+        })
+    primary = max(enabled_ok, key=_weekly_used)
+    return _result({
+        "status": "ok",
+        "plan": primary.get("plan"),
+        "windows": primary.get("windows", []),
+        "fetched_at": now,
+        "error": None,
+        "accounts": accounts,
+    })
+
+
+def _muse_env() -> dict[str, str]:
+    # Scrub our own credential variables from the child environment; muse
+    # only needs PATH/HOME-style basics plus the probe-disabling flags.
+    scrubbed = {
+        key: value
+        for key, value in os.environ.items()
+        if not (
+            key.startswith("OPENCODE_")
+            or key.startswith("CHATGPT_")
+            or key.startswith("MUSE2API_")
+        )
+    }
+    return {
+        **scrubbed,
+        "MUSE_NO_AUTO_UPDATE": "1",
+        "MUSE_LOGIN": "0",
+        "MUSE_LAUNCHER_INSTALL": "0",
+    }
+
+
+def _run_muse_usage() -> tuple[int, str]:
+    env = _muse_env()
+    try:
+        proc = subprocess.run(
+            ["muse", "usage", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            env=env,
+        )
+        return proc.returncode, proc.stdout or ""
+    except Exception:  # noqa: BLE001 - CLI probe must degrade to unavailable
+        return 1, ""
+
+
+def parse_muse_payload(data: dict[str, Any], now: float) -> ProviderResult:
+    allowance = data.get("allowance") if isinstance(data.get("allowance"), dict) else data
+    if not isinstance(allowance, dict):
+        return _unavailable("bad-payload", now)
+    plan = allowance.get("tier") if isinstance(allowance.get("tier"), str) else None
+    windows: list[Window] = []
+    session = allowance.get("window")
+    if isinstance(session, dict):
+        percent = _num(session.get("usedPercent", session.get("used_percent")))
+        if percent is not None:
+            minutes = _num(session.get("windowDurationMins"))
+            window_id = "5h" if minutes == 300 else (f"{int(minutes)}m" if minutes else "session")
+            seconds = int(minutes) * 60 if minutes else None
+            reset_ms = _num(session.get("resetsAtMs"))
+            reset_at = reset_ms / 1000 if reset_ms is not None else _parse_instant(session.get("resets_at"))
+            windows.append(_window(window_id, percent, reset_at, seconds))
+    weekly = allowance.get("weekly")
+    if isinstance(weekly, dict):
+        percent = _num(weekly.get("usedPercent", weekly.get("used_percent")))
+        if percent is not None:
+            reset_ms = _num(weekly.get("resetsAtMs"))
+            reset_at = reset_ms / 1000 if reset_ms is not None else _parse_instant(weekly.get("resets_at"))
+            windows.append(_window("weekly", percent, reset_at, 604800))
+    if not windows:
+        return _unavailable("bad-payload", now)
+    return {"status": "ok", "plan": plan, "windows": windows, "fetched_at": now, "error": None}
+
+
+MUSE2API_DEFAULT_BASE = "http://127.0.0.1:18610"
+MUSE2API_DEFAULT_ENV_FILE = Path("/shared_across_des/repos/muse2api/.env")
+MUSE2API_SNAPSHOT_STALE_SEC = 7200.0
+
+
+def load_muse2api_admin_key(
+    env_file: Path | None = None, env: dict[str, str] | None = None
+) -> str | None:
+    env = os.environ if env is None else env
+    env_key = _clean_token(
+        env.get("MUSE2API_ADMIN_KEY") or env.get("MUSE2API_API_KEY")
+    )
+    if env_key:
+        return env_key
+    path = env_file or Path(
+        env.get("MUSE2API_ENV_FILE") or MUSE2API_DEFAULT_ENV_FILE
+    )
+    if not path.is_file():
+        return None
+    values: dict[str, str] = {}
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return _clean_token(
+        values.get("MUSE2API_ADMIN_KEY") or values.get("MUSE2API_API_KEY")
+    )
+
+
+def _parse_reset_day(
+    value: Any, now: float, checked_at: float | None = None
+) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    for fmt in ("%b %d, %Y", "%Y-%m-%d", "%d %b %Y"):
+        try:
+            dt = datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+            ts = dt.timestamp()
+            return ts if ts > now else None
+        except ValueError:
+            continue
+    # Year-less display dates ("Nov 30") are relative to when the snapshot
+    # was taken: pick the first occurrence strictly after checked_at so a
+    # January reset seen in late December rolls into the next year. If that
+    # occurrence is already past at `now`, report no reset instead of
+    # inventing the next weekly cycle.
+    base = checked_at if isinstance(checked_at, (int, float)) else now
+    base_year = datetime.fromtimestamp(base, tz=timezone.utc).year
+    for year in (base_year, base_year + 1):
+        try:
+            parsed = datetime.strptime(f"{text} {year}", "%b %d %Y")
+        except ValueError:
+            return None
+        ts = parsed.replace(tzinfo=timezone.utc).timestamp()
+        if ts > base:
+            return ts if ts > now else None
+    return None
+
+
+def _muse2api_result_from_quota(
+    quota: dict[str, Any], now: float
+) -> ProviderResult | None:
+    percent = _num(quota.get("weekly_used_pct"))
+    if percent is None:
+        return None
+    checked = _num(quota.get("checked_at")) or _num(quota.get("fetched_at"))
+    stale = checked is not None and (now - checked) > MUSE2API_SNAPSHOT_STALE_SEC
+    raw_reset = quota.get("resets_at")
+    reset_at = (
+        _parse_reset_day(raw_reset, now, checked)
+        if isinstance(raw_reset, str)
+        else _parse_instant(raw_reset)
+    )
+    plan = quota.get("plan") if isinstance(quota.get("plan"), str) else None
+    return {
+        "status": "stale" if stale else "ok",
+        "plan": plan,
+        "windows": [_window("weekly", percent, reset_at, 604800)],
+        "fetched_at": checked if checked is not None else now,
+        "error": "snapshot-aged" if stale else None,
+    }
+
+
+def _quota_of_account(account: Any) -> dict[str, Any] | None:
+    if not isinstance(account, dict):
+        return None
+    meta = account.get("meta")
+    quota = meta.get("quota") if isinstance(meta, dict) else account.get("quota")
+    return quota if isinstance(quota, dict) else None
+
+
+def parse_muse2api_accounts(accounts: Any, now: float) -> ProviderResult:
+    if not isinstance(accounts, list):
+        return _unavailable("no-quota-snapshot", now)
+    candidates: list[dict[str, Any]] = []
+    for account in accounts:
+        quota = _quota_of_account(account)
+        if (
+            quota is not None
+            and quota.get("found") is not False
+            and _num(quota.get("weekly_used_pct")) is not None
+        ):
+            candidates.append(quota)
+    if not candidates:
+        return _unavailable("no-quota-snapshot", now)
+
+    def _checked(quota: dict[str, Any]) -> float:
+        return _num(quota.get("checked_at")) or _num(quota.get("fetched_at")) or 0.0
+
+    best = max(candidates, key=_checked)
+    result = _muse2api_result_from_quota(best, now)
+    return result if result is not None else _unavailable("bad-payload", now)
+
+
+def _muse2api_account_eligible(account: Any) -> bool:
+    if not isinstance(account, dict):
+        return False
+    if account.get("enabled") is False:
+        return False
+    status = account.get("status")
+    return not (isinstance(status, str) and status.lower() in ("invalid", "disabled"))
+
+
+def fetch_muse_muse2api(
+    http_get: Callable[..., tuple[int | None, dict[str, Any]]] = _http_get_json,
+    admin_key: str | None = None,
+    base_url: str = MUSE2API_DEFAULT_BASE,
+    now: float | None = None,
+) -> ProviderResult:
+    now = time.time() if now is None else now
+    if not admin_key or not admin_key.strip():
+        return _unavailable("no-admin-key", now)
+    base = base_url.rstrip("/")
+    status, data = http_get(base + "/admin/accounts", admin_key, {})
+    if status != 200:
+        return _unavailable(f"http_{status}", now)
+    accounts = data.get("data") if isinstance(data, dict) else data
+    eligible_accounts: list[dict[str, Any]] = []
+    if isinstance(accounts, list):
+        eligible_accounts = [a for a in accounts if _muse2api_account_eligible(a)]
+        result = parse_muse2api_accounts(eligible_accounts, now)
+    else:
+        result = parse_muse2api_accounts(accounts, now)
+    if result["status"] == "ok":
+        return result
+    fallback_result = result
+    if isinstance(accounts, list):
+        saved = parse_muse2api_accounts(accounts, now)
+        if result["status"] != "stale" and saved["status"] in ("ok", "stale"):
+            stale_saved = dict(saved)
+            if stale_saved["status"] == "ok":
+                stale_saved["status"] = "stale"
+            if not stale_saved.get("error"):
+                stale_saved["error"] = (
+                    "no-eligible-snapshot"
+                    if eligible_accounts
+                    else "no-eligible-account"
+                )
+            fallback_result = stale_saved
+    # Snapshot missing or aged: ask the instance for a live quota read. The
+    # instance caches upstream reads for 30 min and never spends generation
+    # quota on a settings read; ours is still just a localhost GET. Try
+    # eligible snapshot holders first, then active accounts, then the rest.
+    if eligible_accounts:
+        snapshot_ids = [
+            a.get("id") for a in eligible_accounts if _quota_of_account(a) is not None
+        ]
+        active_ids = [
+            a.get("id") for a in eligible_accounts if a.get("status") == "active"
+        ]
+        any_ids = [a.get("id") for a in eligible_accounts]
+        seen: set[str] = set()
+        stale_fallback: ProviderResult | None = None
+        for account_id in snapshot_ids + active_ids + any_ids:
+            if not isinstance(account_id, str) or not account_id or account_id in seen:
+                continue
+            seen.add(account_id)
+            qstatus, qdata = http_get(
+                f"{base}/admin/accounts/{account_id}/quota", admin_key, {}
+            )
+            if qstatus != 200:
+                continue
+            quota = qdata.get("quota") if isinstance(qdata, dict) else None
+            if not isinstance(quota, dict):
+                continue
+            fetched = _muse2api_result_from_quota(quota, now)
+            if fetched is None:
+                continue
+            if fetched["status"] == "ok":
+                return fetched
+            if stale_fallback is None:
+                stale_fallback = fetched
+        if stale_fallback is not None:
+            return stale_fallback
+    return fallback_result
+
+
+def fetch_muse(
+    which: Callable[[str], str | None] = shutil.which,
+    sessions_dir: Path | None = None,
+    runner: Callable[[], tuple[int, str]] | None = None,
+    muse2api_admin_key: str | None = None,
+    muse2api_http_get: Callable[..., tuple[int | None, dict[str, Any]]] | None = None,
+    muse2api_base_url: str = MUSE2API_DEFAULT_BASE,
+) -> ProviderResult:
+    now = time.time()
+    bridge_result: ProviderResult | None = None
+    if muse2api_admin_key:
+        bridge_result = fetch_muse_muse2api(
+            http_get=muse2api_http_get or _http_get_json,
+            admin_key=muse2api_admin_key,
+            base_url=muse2api_base_url,
+            now=now,
+        )
+        if bridge_result["status"] != "unavailable":
+            return bridge_result
+
+    def cli_or_bridge(result: ProviderResult) -> ProviderResult:
+        # A bridge failure is more informative than "no CLI" when the user
+        # configured the bridge; preserve it if the CLI gate also fails.
+        if bridge_result is not None and result["status"] == "unavailable":
+            return bridge_result
+        return result
+
+    sessions = sessions_dir or (XDG_DATA_HOME / "muse/sessions")
+    if not which("muse") or not sessions.is_dir():
+        return cli_or_bridge(_unavailable("web-only-no-cli", now))
+    code, out = (runner or _run_muse_usage)()
+    if code != 0:
+        return cli_or_bridge(_unavailable("cli-failed", now))
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return cli_or_bridge(_unavailable("bad-payload", now))
+    if not isinstance(data, dict):
+        return cli_or_bridge(_unavailable("bad-payload", now))
+    return parse_muse_payload(data, now)
+
+
+def _valid_old_windows(windows: Any, now: float) -> list[Window]:
+    kept: list[Window] = []
+    if isinstance(windows, list):
+        for w in windows:
+            if not isinstance(w, dict):
+                continue
+            raw_reset = w.get("reset_at")
+            reset = _num(raw_reset)
+            # Missing reset keeps the window; a non-numeric one is corrupt
+            # cache data and drops the window instead of crashing merge.
+            if raw_reset is None or (reset is not None and reset > now):
+                kept.append(w)
+    return kept
+
+
+def _reused_gpt_account(old_acc: dict[str, Any], now: float) -> dict[str, Any]:
+    kept = _valid_old_windows(old_acc.get("windows"), now)
+    acc = dict(old_acc)
+    acc["windows"] = kept
+    if kept:
+        acc["status"] = "stale"
+    else:
+        acc["status"] = "unavailable"
+        acc["plan"] = None
+        if acc.get("error") is None:
+            acc["error"] = "discovery-unavailable"
+    return acc
+
+
+def _merge_gpt_result(
+    old: Any,
+    result: ProviderResult,
+    now: float,
+    tracked: set[str] | None = None,
+) -> ProviderResult:
+    merged = dict(result)
+    accounts_new = merged.get("accounts")
+    if not isinstance(accounts_new, list):
+        return merged
+    old_by_key: dict[str, dict[str, Any]] = {}
+    old_accounts: list[dict[str, Any]] = []
+    if isinstance(old, dict) and isinstance(old.get("accounts"), list):
+        for acc in old["accounts"]:
+            if isinstance(acc, dict) and isinstance(acc.get("key"), str):
+                old_by_key.setdefault(acc["key"], acc)
+                old_accounts.append(acc)
+    accounts: list[ProviderResult] = []
+    for raw_acc in accounts_new:
+        if not isinstance(raw_acc, dict):
+            continue
+        acc = dict(raw_acc)
+        if acc.get("status") != "ok":
+            key = acc.get("key")
+            old_acc = old_by_key.get(key) if isinstance(key, str) else None
+            if old_acc is not None:
+                kept = _valid_old_windows(old_acc.get("windows"), now)
+                if kept:
+                    acc["status"] = "stale"
+                    acc["windows"] = kept
+                    if acc.get("plan") is None:
+                        acc["plan"] = old_acc.get("plan")
+                    acc["fetched_at"] = old_acc.get("fetched_at")
+        accounts.append(acc)
+    if merged.get("discovery_ok") is False:
+        seen_keys = {
+            acc.get("key") for acc in accounts if isinstance(acc.get("key"), str)
+        }
+        for old_acc in old_accounts:
+            key = old_acc.get("key")
+            if not isinstance(key, str) or key in seen_keys:
+                continue
+            if tracked is not None and key not in tracked:
+                continue
+            accounts.append(_reused_gpt_account(old_acc, now))
+            seen_keys.add(key)
+        discovered_new = merged.get("discovered")
+        if not isinstance(discovered_new, list):
+            discovered_new = []
+        discovered: list[Any] = []
+        seen_discovered: set[str] = set()
+        for entry in discovered_new:
+            if isinstance(entry, dict) and isinstance(entry.get("key"), str):
+                if entry["key"] in seen_discovered:
+                    continue
+                seen_discovered.add(entry["key"])
+            discovered.append(entry)
+        old_discovered = old.get("discovered") if isinstance(old, dict) else None
+        if isinstance(old_discovered, list):
+            for entry in old_discovered:
+                if isinstance(entry, dict) and isinstance(entry.get("key"), str):
+                    if entry["key"] in seen_discovered:
+                        continue
+                    seen_discovered.add(entry["key"])
+                    discovered.append(dict(entry))
+                else:
+                    discovered.append(entry)
+        merged["discovered"] = discovered
+    merged["accounts"] = accounts
+    ok = [a for a in accounts if a.get("status") == "ok"]
+    enabled_ok = [a for a in ok if a.get("pill") is not False]
+    stale = [a for a in accounts if a.get("status") == "stale"]
+    enabled_stale = [a for a in stale if a.get("pill") is not False]
+    if ok:
+        if not enabled_ok:
+            merged.update(status="ok", plan=ok[0].get("plan"), windows=[], error=None)
+        else:
+            primary = max(enabled_ok, key=_weekly_used)
+            merged.update(
+                status="ok",
+                plan=primary.get("plan"),
+                windows=primary.get("windows", []),
+                error=None,
+            )
+        return merged
+    if stale:
+        if not enabled_stale:
+            merged.update(
+                status="stale",
+                plan=stale[0].get("plan"),
+                windows=[],
+                fetched_at=stale[0].get("fetched_at"),
+            )
+        else:
+            primary = max(enabled_stale, key=_weekly_used)
+            merged.update(
+                status="stale",
+                plan=primary.get("plan"),
+                windows=primary.get("windows", []),
+                fetched_at=primary.get("fetched_at"),
+            )
+        if merged.get("error") is None:
+            merged["error"] = stale[0].get("error")
+        return merged
+    merged.update(
+        status="unavailable",
+        plan=None,
+        windows=[],
+        error=merged.get("error")
+        or (accounts[0].get("error") if accounts else "no-credential"),
+    )
+    return merged
+
+
+def merge_results(
+    old_cache: dict[str, Any] | None,
+    new_providers: dict[str, ProviderResult],
+    now: float,
+    gpt_tracked: set[str] | None = None,
+) -> dict[str, Any]:
+    old_providers = {}
+    if isinstance(old_cache, dict) and isinstance(old_cache.get("providers"), dict):
+        old_providers = old_cache["providers"]
+    providers: dict[str, ProviderResult] = {}
+    for name, result in new_providers.items():
+        if name == "gpt":
+            providers[name] = _merge_gpt_result(
+                old_providers.get(name), result, now, tracked=gpt_tracked
+            )
+            continue
+        if result.get("status") != "unavailable":
+            providers[name] = result
+            continue
+        old = old_providers.get(name)
+        kept = _valid_old_windows(
+            old.get("windows") if isinstance(old, dict) else None, now
+        )
+        if kept:
+            providers[name] = {
+                "status": "stale",
+                "plan": old.get("plan"),
+                "windows": kept,
+                "fetched_at": old.get("fetched_at"),
+                "error": result.get("error"),
+            }
+        else:
+            providers[name] = result
+    return {"version": 1, "fetched_at": now, "providers": providers}
+
+
+def write_cache(
+    cache_path: Path,
+    providers: dict[str, ProviderResult],
+    now: float,
+) -> None:
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"version": 1, "fetched_at": now, "providers": providers}
+    tmp = cache_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    os.replace(tmp, cache_path)
+
+
+def _read_cache(cache_path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(cache_path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _tracking_keys(prefs: dict[str, Any]) -> set[str] | None:
+    if prefs.get("tracking_version") == 1:
+        tracked = prefs.get("tracked_accounts")
+        if isinstance(tracked, dict):
+            return {k for k, v in tracked.items() if v is True}
+        return set()
+    return None
+
+
+def _old_gpt_account_keys(old_cache: dict[str, Any] | None) -> set[str]:
+    keys: set[str] = set()
+    if not isinstance(old_cache, dict) or not isinstance(old_cache.get("providers"), dict):
+        return keys
+    gpt = old_cache["providers"].get("gpt")
+    if not isinstance(gpt, dict):
+        return keys
+    for field in ("accounts", "discovered"):
+        items = gpt.get(field)
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict) and isinstance(item.get("key"), str):
+                    keys.add(item["key"])
+    return keys
+
+
+def _collect_gpt(
+    prefs: dict[str, Any], old_cache: dict[str, Any] | None, now: float
+) -> ProviderResult:
+    creds, discovery_ok = load_gpt_credentials_with_status()
+    tracked = _tracking_keys(prefs)
+    if tracked is None and not discovery_ok:
+        tracked = _old_gpt_account_keys(old_cache)
+    gpt_prefs = prefs.get("gpt_accounts")
+    return fetch_gpt_accounts(
+        creds,
+        http_get=_http_get_json,
+        now=now,
+        prefs=gpt_prefs if isinstance(gpt_prefs, dict) else {},
+        tracking=tracked,
+        discovery_ok=discovery_ok,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    force = "--force" in args
+    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    lock_fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 0
+        now = time.time()
+        old_cache = _read_cache(CACHE_PATH)
+        if (
+            not force
+            and old_cache is not None
+            and isinstance(old_cache.get("fetched_at"), (int, float))
+            and now - float(old_cache["fetched_at"]) < MIN_INTERVAL_SEC
+        ):
+            return 0
+
+        def _safe(
+            fn: Callable[[], ProviderResult],
+            fallback: Callable[[], ProviderResult] | None = None,
+        ) -> ProviderResult:
+            try:
+                return fn()
+            except Exception:  # noqa: BLE001 - one provider must not blank the rest
+                return fallback() if fallback is not None else _unavailable("error")
+
+        prefs, prefs_valid = _load_prefs()
+        providers: dict[str, ProviderResult] = {}
+        if isinstance(old_cache, dict) and isinstance(
+            old_cache.get("providers"), dict
+        ):
+            providers = dict(old_cache["providers"])
+
+        def _publish(
+            name: str,
+            result: ProviderResult,
+            gpt_tracked: set[str] | None = None,
+        ) -> None:
+            merged = merge_results(
+                old_cache, {name: result}, now, gpt_tracked=gpt_tracked
+            )
+            providers[name] = merged["providers"][name]
+            write_cache(CACHE_PATH, providers, now)
+
+        def _collect_muse() -> ProviderResult:
+            return fetch_muse(
+                muse2api_admin_key=load_muse2api_admin_key(),
+                muse2api_http_get=_http_get_json,
+            )
+
+        if not prefs_valid:
+            if not isinstance(providers.get("gpt"), dict):
+                providers["gpt"] = {
+                    "status": "unavailable",
+                    "plan": None,
+                    "windows": [],
+                    "fetched_at": now,
+                    "error": "invalid-prefs",
+                    "accounts": [],
+                    "discovered": [],
+                    "discovery_ok": False,
+                }
+            _publish("go", _safe(lambda: fetch_go(load_go_token())))
+            _publish("muse", _safe(_collect_muse))
+            return 0
+        tracking = _tracking_keys(prefs)
+        _publish(
+            "gpt",
+            _safe(
+                lambda: _collect_gpt(prefs, old_cache, now),
+                lambda: _gpt_failure("error", now),
+            ),
+            tracking,
+        )
+        _publish("go", _safe(lambda: fetch_go(load_go_token())))
+        _publish("muse", _safe(_collect_muse))
+        return 0
+    finally:
+        os.close(lock_fd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

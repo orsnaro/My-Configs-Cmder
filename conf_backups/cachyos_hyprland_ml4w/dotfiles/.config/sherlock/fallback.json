@@ -1,50 +1,50 @@
 [
-    {
-        "name": "Calculator",
-        "alias": "all",
-        "type": "calculation",
-        "args": {"capabilities": ["calc.math", "calc.units"]},
-        "priority": 1,
-        "on_return": "copy"
+  {
+    "name": "Calculator",
+    "alias": "all",
+    "type": "calculation",
+    "args": { "capabilities": ["calc.math", "calc.units"] },
+    "priority": 1,
+    "on_return": "copy"
+  },
+  {
+    "name": "App Launcher",
+    "alias": "all",
+    "type": "app_launcher",
+    "args": {},
+    "priority": 3,
+    "home": "Home"
+  },
+  {
+    "name": "Emoji",
+    "alias": "all",
+    "type": "emoji_picker",
+    "args": { "default_skin_tone": "Simpsons", "icon": "face-smile-symbolic" },
+    "priority": 1,
+    "home": "Home"
+  },
+  {
+    "name": "Emoji",
+    "alias": "emoji",
+    "type": "emoji_picker",
+    "args": { "default_skin_tone": "Simpsons", "icon": "face-smile-symbolic" },
+    "priority": 1,
+    "home": "Home"
+  },
+  {
+    "name": "Night Mode",
+    "alias": "all",
+    "type": "command",
+    "args": {
+      "commands": {
+        "Toggle Night Mode": {
+          "icon": "cs-nightlight",
+          "exec": "/home/narol/.local/bin/nightmode-schedule toggle",
+          "search_string": "night;night light;nightlight;night mode;nightmode;toggle night;toggle night mode;toggle;blue light;bluelight;blue;blue filter;night filter;filter;eye;eyes;warm;warmth;tint;hyprsunset;temperature"
+        }
+      }
     },
-    {
-        "name": "App Launcher",
-        "alias": "all",
-        "type": "app_launcher",
-        "args": {},
-        "priority": 3,
-        "home": "Home"
-    },
-    {
-        "name": "Emoji",
-        "alias": "all",
-        "type": "emoji_picker",
-        "args": {"default_skin_tone": "Simpsons", "icon": "face-smile-symbolic"},
-        "priority": 1,
-        "home": "Home"
-    },
-    {
-        "name": "Emoji",
-        "alias": "emoji",
-        "type": "emoji_picker",
-        "args": {"default_skin_tone": "Simpsons", "icon": "face-smile-symbolic"},
-        "priority": 1,
-        "home": "Home"
-    },
-    {
-        "name": "Night Mode",
-        "alias": "all",
-        "type": "command",
-        "args": {
-            "commands": {
-                "Toggle Night Mode": {
-                    "icon": "cs-nightlight",
-                    "exec": "/home/narol/.local/bin/nightmode-schedule toggle",
-                    "search_string": "night;night light;nightlight;night mode;nightmode;toggle night;toggle night mode;toggle;blue light;bluelight;blue;blue filter;night filter;filter;eye;eyes;warm;warmth;tint;hyprsunset;temperature"
-                }
-            }
-        },
-        "priority": 2,
-        "home": "Search"
-    }
+    "priority": 2,
+    "home": "Search"
+  }
 ]

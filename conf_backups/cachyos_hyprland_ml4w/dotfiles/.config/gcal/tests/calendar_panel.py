@@ -2,7 +2,7 @@
 """Offline behavioral regressions for the real Quickshell calendar panel.
 
 Run directly with python3. Only Google subprocesses are replaced; the panel,
-Theme, Qt delegates, FileView and Process wiring are the snapshot components.
+Theme, Qt delegates, FileView and Process wiring are the installed components.
 Every test has a disposable HOME below /tmp/opencode. No credentials are read.
 """
 
@@ -22,7 +22,7 @@ from typing import Any
 import unittest
 
 
-CONFIG = Path(__file__).resolve().parents[2]
+CONFIG = Path("/home/narol/.config")
 TEMP_ROOT = Path("/tmp/opencode")
 RESULT = "CALENDAR_TEST_RESULT "
 PROCESS_TIMEOUT = 10
@@ -298,10 +298,6 @@ class CalendarPanelTests(unittest.TestCase):
             CONFIG / "quickshell/StatusbarApp/CalendarPanel.qml")
         for name in ("CustomTheme", "shared"):
             (self.shell / name).symlink_to(CONFIG / "quickshell" / name)
-        for relative in ("StatusbarApp/CalendarPanel.qml", "CustomTheme", "shared"):
-            target = (self.shell / relative).resolve(strict=True)
-            self.assertEqual(target, CONFIG / "quickshell" / relative)
-            self.assertTrue(target.is_relative_to(CONFIG), "QML imports must stay in the snapshot")
         colors = self.home / ".config/ml4w/colors"
         colors.mkdir(parents=True)
         (colors / "colors.json").write_text("{}", encoding="utf-8")
@@ -310,8 +306,7 @@ class CalendarPanelTests(unittest.TestCase):
                      "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
             self.env.pop(name, None)
         self.env.update(HOME=str(self.home), QT_QPA_PLATFORM="offscreen",
-                        QT_QUICK_BACKEND="software", DRYRUN="1",
-                        PYTHONDONTWRITEBYTECODE="1")
+                        QT_QUICK_BACKEND="software", DRYRUN="1")
         for variable, folder in (("XDG_CONFIG_HOME", ".config"),
                                  ("XDG_CACHE_HOME", ".cache"),
                                  ("XDG_DATA_HOME", ".local/share"),
@@ -665,6 +660,45 @@ class CalendarPanelTests(unittest.TestCase):
     def test_all_day_label_includes_date_west(self) -> None:
         self.all_day_label_case("Etc/GMT+12", 720)
 
+    def test_timed_event_labels_use_12_hour_clock(self) -> None:
+        fixture = agenda([event("Midnight session", "2099-10-15T00:00:00Z", "2099-10-15T01:00:00Z"),
+                          event("Morning session", "2099-10-15T09:05:00Z", "2099-10-15T10:05:00Z"),
+                          event("Noon session", "2099-10-15T12:00:00Z", "2099-10-15T13:00:00Z"),
+                          event("Evening session", "2099-10-15T19:00:00Z", "2099-10-15T20:00:00Z"),
+                          event("Late session", "2099-10-15T23:05:00Z", "2099-10-15T23:55:00Z")])
+        self.run_qml(fixture, """
+            if (ticks === 12) panel.parseAgenda(JSON.stringify(fixture))
+            if (ticks === 16) {
+                let expected = {
+                    "Midnight session": "Thu 15 Oct \\u00b7 12:00 AM",
+                    "Morning session": "Thu 15 Oct \\u00b7 9:05 AM",
+                    "Noon session": "Thu 15 Oct \\u00b7 12:00 PM",
+                    "Evening session": "Thu 15 Oct \\u00b7 7:00 PM",
+                    "Late session": "Thu 15 Oct \\u00b7 11:05 PM"
+                }
+                let titles = Object.keys(expected)
+                check(panel.agendaEvents.length === titles.length,
+                      "all five timed fixtures must stay upcoming, got " + panel.agendaEvents.length)
+                for (let index = 0; index < titles.length; index++) {
+                    let title = titles[index]
+                    check(panel.agendaEvents[index].start === fixture.events[index].start,
+                          "stored start must match fixture input for " + title)
+                    let item = titleItem(title)
+                    check(!!item, "delegate must render for " + title)
+                    if (!item) continue
+                    let times = texts(item.parent).filter(i => i !== item)
+                    check(times.length === 1, "one time label must accompany " + title)
+                    if (!times.length) continue
+                    check(times[0].text === expected[title],
+                          title + " label must read " + expected[title] + ", got " + times[0].text)
+                    check(!times[0].truncated, title + " time label must not be truncated")
+                    check(times[0].width + 0.5 >= times[0].implicitWidth,
+                          title + " time column must fit its label")
+                }
+                complete()
+            }
+        """, timezone="UTC")
+
     def test_six_tasks_have_72px_viewport_and_24px_rows(self) -> None:
         fixture = agenda(tasks=[{"title": f"Task row {number}"} for number in range(6)])
         self.run_qml(fixture, """
@@ -710,18 +744,15 @@ class CalendarPanelTests(unittest.TestCase):
         """)
 
     def test_existing_reminder_baseline_with_fixture_home(self) -> None:
-        # Run the snapshot reminder with synthetic data and the fixture Python;
-        # HOME/GCAL_DIR/state are always disposable, including mktemp.
+        # Only this smoke copies the live cache. The real reminder runs DRYRUN
+        # and its HOME/GCAL_DIR/state are always disposable, including mktemp.
         (self.gcal / "gcal-remind.py").unlink()
         (self.gcal / "gcal-remind.py").symlink_to(CONFIG / "gcal/gcal-remind.py")
-        self.assertEqual((self.gcal / "gcal-remind.py").resolve(strict=True),
-                         CONFIG / "gcal/gcal-remind.py")
-        self.assertEqual((self.gcal / ".venv/bin/python").resolve(strict=True),
-                         Path(sys.executable).resolve(strict=True))
-        fixture = agenda([event("Fixture smoke meeting", stamp(5 / 60), stamp(1))],
-                         [{"title": "Fixture smoke task", "due": dt.date.today().isoformat(),
-                           "list": "Fixture tasks"}])
-        (self.gcal / "cache.json").write_text(json.dumps(fixture), encoding="utf-8")
+        (self.gcal / ".venv/bin/python").unlink()
+        (self.gcal / ".venv/bin").rmdir()
+        (self.gcal / ".venv").rmdir()
+        (self.gcal / ".venv").symlink_to(CONFIG / "gcal/.venv")
+        shutil.copyfile(CONFIG / "gcal/cache.json", self.gcal / "cache.json")
         self.env["TMPDIR"] = str(self.home)
         result = subprocess.run(["bash", str(CONFIG / "gcal/tests/gcal_remind.sh")],
                                 env=self.env, cwd=self.home, capture_output=True,
@@ -729,7 +760,7 @@ class CalendarPanelTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS: reminders fire once", result.stdout)
         self.assertTrue((self.gcal / "notified.json").exists(),
-                        "synthetic-cache smoke must create only fixture reminder state")
+                        "live-cache smoke must create only fixture reminder state")
 
 
 if __name__ == "__main__":

@@ -121,6 +121,41 @@ class OAuthTests(TestCase):
             self.assertEqual(oauth.access_token(self.state), "synthetic-access")
         self.assertEqual(output.getvalue(), "")
 
+    def test_native_imap_gets_refresh_token_without_network_or_file_changes(self) -> None:
+        target = self.save(stored_credentials(expired=True))
+        before = target.read_bytes()
+        output = StringIO()
+        with redirect_stdout(output), mock.patch("google.oauth2.credentials.Credentials.refresh", side_effect=AssertionError("no refresh expected")):
+            self.assertEqual(oauth.refresh_token(self.state), "synthetic-refresh")
+        self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(output.getvalue(), "")
+
+    def test_native_imap_rejects_missing_or_malformed_refresh_token(self) -> None:
+        for value in (None, "", 42, True, [], "has space", "line\nbreak", "bad\r", "bad\x00", "bad\x01", "bad\x7f"):
+            with self.subTest(value=value):
+                payload = stored_credentials()
+                payload["refresh_token"] = value
+                self.save(payload)
+                with self.assertRaises(ValueError):
+                    oauth.refresh_token(self.state)
+
+    def test_native_imap_cli_returns_only_refresh_token(self) -> None:
+        self.save(stored_credentials(expired=True))
+        output = StringIO()
+        with mock.patch.object(oauth, "STATE_DIRECTORY", self.state), redirect_stdout(output):
+            self.assertEqual(oauth.main(["refresh-token"]), 0)
+        self.assertEqual(output.getvalue(), "synthetic-refresh\n")
+
+    def test_native_imap_cli_failure_does_not_print_credentials(self) -> None:
+        payload = stored_credentials()
+        payload["refresh_token"] = "synthetic-secret\n"
+        self.save(payload)
+        output, error = StringIO(), StringIO()
+        with mock.patch.object(oauth, "STATE_DIRECTORY", self.state), redirect_stdout(output), redirect_stderr(error):
+            self.assertNotEqual(oauth.main(["refresh-token"]), 0)
+        self.assertEqual(output.getvalue(), "")
+        self.assertNotIn("synthetic-secret", error.getvalue())
+
     def test_refresh_failure_preserves_valid_json(self) -> None:
         target = self.save(stored_credentials(expired=True))
         before = target.read_bytes()
@@ -219,7 +254,7 @@ class OAuthTests(TestCase):
         self.assertNotIn("synthetic-secret-token", output.getvalue() + error.getvalue())
         self.assertFalse((self.state / "oauth.json").exists())
 
-    def test_only_token_subcommand_deliberately_prints_token(self) -> None:
+    def test_access_token_subcommand_keeps_existing_output(self) -> None:
         output = StringIO()
         with mock.patch.object(oauth, "access_token", return_value="synthetic-access"), redirect_stdout(output):
             self.assertEqual(oauth.main(["token"]), 0)

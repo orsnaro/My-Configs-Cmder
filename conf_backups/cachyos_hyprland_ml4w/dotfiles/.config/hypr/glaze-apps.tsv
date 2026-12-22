@@ -3,6 +3,7 @@
 code	2
 code-oss	2
 brave-browser	3
+chromium	3
 obsidian	4
 md.obsidian.Obsidian	4
 kate	2
@@ -59,3 +60,4 @@ firefox.webapp-53503413-c803-4462-b33c-df79e9e2e486	5
 firefox.webapp-e09868b2-6e2d-421b-adba-cf4e253f37bd	8
 firefox.webapp-b058809b-f2c8-426d-a162-8cf309d13455	8
 firefox.webapp-a2cadc87-4862-4881-bf60-907aac079b2b	6
+telescope	8

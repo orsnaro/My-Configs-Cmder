@@ -203,6 +203,47 @@ class BackupRestoreTests(unittest.TestCase):
         self.run_script("RESTORE.sh", destination)
         self.assertEqual(unrelated.stat().st_mode & 0o777, 0o600)
 
+    def test_backup_and_restore_include_ai_quota_collector(self) -> None:
+        collector = self.home / ".local/bin/ai-quota-collect"
+        self.write(collector, "#!/usr/bin/env python3\n")
+        collector.chmod(0o755)
+        self.run_script("BACKUP.sh", self.home)
+        backed = self.snapshot / "local/.local/bin/ai-quota-collect"
+        self.assertTrue(backed.is_file())
+        self.assertEqual(backed.stat().st_mode & 0o777, 0o755)
+        destination = self.root / "restored-home"
+        self.run_script("RESTORE.sh", destination)
+        restored = destination / ".local/bin/ai-quota-collect"
+        self.assertTrue(restored.is_file())
+        self.assertEqual(restored.stat().st_mode & 0o777, 0o755)
+
+    def test_backup_and_restore_include_night_mode_units_and_launchers(self) -> None:
+        units = (
+            "sherlock.service",
+            "nightmode-schedule.service",
+            "nightmode-schedule.timer",
+        )
+        for name in units:
+            self.write(self.home / ".config/systemd/user" / name, "[Unit]\n")
+        for name in ("sherlock-launch", "nightmode-schedule"):
+            self.write(self.home / ".local/bin" / name, "#!/bin/sh\n")
+        self.write(self.home / ".config/sherlock/config.toml", "[appearance]\n")
+        self.run_script("BACKUP.sh", self.home)
+        for name in units:
+            self.assertTrue(
+                (self.snapshot / "dotfiles/.config/systemd/user" / name).is_file()
+            )
+        for name in ("sherlock-launch", "nightmode-schedule"):
+            self.assertTrue((self.snapshot / "local/.local/bin" / name).is_file())
+        destination = self.root / "restored-home"
+        self.run_script("RESTORE.sh", destination)
+        for name in units:
+            self.assertTrue(
+                (destination / ".config/systemd/user" / name).is_file()
+            )
+        for name in ("sherlock-launch", "nightmode-schedule"):
+            self.assertTrue((destination / ".local/bin" / name).is_file())
+
     def test_restored_dock_entrypoint_is_a_portable_link(self) -> None:
         self.write(self.home / ".local/share/ml4w-dock/bin/ml4w-dock", "#!/bin/sh\nexit 0\n")
         self.run_script("BACKUP.sh", self.home)

@@ -93,6 +93,29 @@ def app_browser(browser: Any, path: Path) -> Any:
     return result
 
 
+# App profile path resolved from the shared profile mirror; chromeless view (userChrome) hides
+# the simplified toolbar; file:// previews can't be taskbar tabs (HTTP/HTTPS scheme required),
+# so they enter the app profile as plain windows.
+APP_PROFILE = '/home/narol/.config/mozilla/firefox/9v2q7xek.app'
+FIREFOX_BINARY = '/usr/lib/firefox/firefox'
+
+
+def app_firefox(path: Path) -> Any:
+    import gi
+    gi.require_version('GioUnix', '2.0')
+    from gi.repository import GioUnix, GLib
+
+    entry = GLib.KeyFile()
+    for key, value in {'Type': 'Application', 'Name': 'aerc Mail preview',
+                       'Exec': f'{FIREFOX_BINARY} --profile {APP_PROFILE} '
+                       f'--new-window "{path.as_uri().replace("%", "%%")}"'}.items():
+        entry.set_string('Desktop Entry', key, value)
+    result = GioUnix.DesktopAppInfo.new_from_keyfile(entry)
+    if result is None:
+        raise ValueError('Firefox failed to create the preview app entry')
+    return result
+
+
 def window_clients() -> list[dict[str, Any]]:
     result = subprocess.run(['/usr/bin/hyprctl', 'clients', '-j'], capture_output=True,
                             text=True, check=True, timeout=2)
@@ -124,7 +147,7 @@ def workspace_snapshot(context: PreviewContext) -> tuple[int, set[str], str] | N
         return None
 
 
-def prepare_preview(path: Path, target: tuple[int, set[str], str]) -> bool:
+def prepare_preview(path: Path, target: tuple[int, set[str], str], browser_id: str = 'brave-browser.desktop') -> bool:
     workspace, previous, mail_address = target
     if (type(workspace) is not int or not 1 <= workspace <= 2147483647 or
             mail_address not in previous or not re.fullmatch(r'0x[0-9a-fA-F]+', mail_address) or
@@ -134,7 +157,8 @@ def prepare_preview(path: Path, target: tuple[int, set[str], str]) -> bool:
     script = Path(__file__).with_name('preview_startup.lua').resolve()
     code = (f'(assert(loadfile({json.dumps(str(script))})))()('
             f'{{ workspace = {workspace}, mail_address = "{mail_address}", '
-            f'invocation = "{path.parent.parent.name}" }})')
+            f'invocation = "{path.parent.parent.name}", preview_id = "{path.parent.name}", '
+            f'browser = "{browser_id}" }})')
     try:
         result = subprocess.run(['/usr/bin/hyprctl', 'eval', code], capture_output=True,
                                 text=True, check=True, timeout=2)
@@ -151,7 +175,7 @@ def _window_box(window: dict[str, Any]) -> tuple[float, float, float, float]:
     return values[0], values[1], values[2], values[3]
 
 
-def place_preview(path: Path, target: tuple[int, set[str], str]) -> bool:
+def place_preview(path: Path, target: tuple[int, set[str], str], browser_id: str = 'brave-browser.desktop') -> bool:
     """Verify startup placement without moving or changing any mapped window."""
     workspace, previous, mail_address = target
     if (type(workspace) is not int or not 1 <= workspace <= 2147483647 or
@@ -168,11 +192,19 @@ def place_preview(path: Path, target: tuple[int, set[str], str]) -> bool:
                          c.get('class') == 'aerc-mail' and c.get('workspace', {}).get('id') == workspace), None)
             if mail is None:
                 return False
-            matches = [c for c in clients if isinstance(c.get('class'), str) and c['class'].startswith('brave-') and
-                       '_' + path.parent.name + '_' + path.name + '-' in c['class'] and
-                       c.get('title') in (marker, marker + ' - Brave') and
-                       isinstance(c.get('address'), str) and c['address'] not in previous and
-                       re.fullmatch(r'0x[0-9a-fA-F]+', c['address'])]
+            if browser_id == 'brave-browser.desktop':
+                matches = [c for c in clients if isinstance(c.get('class'), str) and c['class'].startswith('brave-') and
+                           '_' + path.parent.name + '_' + path.name + '-' in c['class'] and
+                           c.get('title') in (marker, marker + ' - Brave') and
+                           isinstance(c.get('address'), str) and c['address'] not in previous and
+                           re.fullmatch(r'0x[0-9a-fA-F]+', c['address'])]
+            else:
+                # Firefox (app profile): file:// previews get no taskbar-tab suffix, and the window
+                # keeps class=firefox; match by the <title>aerc Mail preview <id>" marker instead.
+                matches = [c for c in clients if isinstance(c.get('class'), str) and c['class'] == 'firefox' and
+                           isinstance(c.get('title'), str) and c['title'].startswith(marker) and
+                           isinstance(c.get('address'), str) and c['address'] not in previous and
+                           re.fullmatch(r'0x[0-9a-fA-F]+', c['address'])]
             if len(matches) > 1:
                 return False
             if matches:
@@ -211,15 +243,16 @@ def open_in_desktop(path: Path, context: PreviewContext) -> None:
     browser = Gio.AppInfo.get_default_for_uri_scheme('https')
     if browser is None:
         raise ValueError('No normal HTTPS browser is configured')
-    separate = browser.get_id() == 'brave-browser.desktop'
+    browser_id = browser.get_id()
+    separate = browser_id in ('brave-browser.desktop', 'firefox.desktop')
     target = workspace_snapshot(context) if separate else None
     if separate:
-        if target is None or not prepare_preview(path, target):
+        if target is None or not prepare_preview(path, target, browser_id):
             raise ValueError('Preview startup placement is unavailable')
-        browser = app_browser(browser, path)
+        browser = app_firefox(path) if browser_id == 'firefox.desktop' else app_browser(browser, path)
     if not browser.launch_uris([] if separate else [path.as_uri()], None):
         raise ValueError('Normal browser launch failed')
-    if separate and (target is None or not place_preview(path, target)):
+    if separate and (target is None or not place_preview(path, target, browser_id)):
         subprocess.run(['/usr/bin/notify-send', '-a', 'aerc-mail', '-t', '6000', 'aerc Mail',
                         'Preview opened, but its initial right-side placement could not be verified.'],
                        capture_output=True, check=False, timeout=5)

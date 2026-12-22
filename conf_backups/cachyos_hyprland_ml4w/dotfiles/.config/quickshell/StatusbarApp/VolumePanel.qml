@@ -16,8 +16,8 @@ Item {
     property real openY: 0
     // The placed volume module, set by the window. Hover pins through it.
     property var volumeModule: null
-    // Collapsed by default; the small arrow beside the master slider toggles it.
-    property bool showApps: false
+    // Expanded by default; the small arrow beside the master slider toggles it.
+    property bool showApps: true
 
     readonly property PwNode sink: Pipewire.defaultAudioSink
     readonly property bool ready: sink !== null && sink.ready && sink.audio !== null
@@ -26,6 +26,13 @@ Item {
     readonly property int percent: muted ? 0 : Math.round(level * 100)
 
     PwObjectTracker { objects: sink !== null ? [sink] : [] }
+
+    // Cooldown for the slider tick: at most one pw-play spawn per interval.
+    Timer {
+        id: tickCooldown
+        interval: 80
+        repeat: false
+    }
 
     function setVolume(v: real): void {
         if (!ready)
@@ -44,6 +51,17 @@ Item {
     function toggleMute(): void {
         if (ready)
             sink.audio.muted = !sink.audio.muted
+    }
+
+    // Brief tick while the master slider is dragged, so the level can be judged
+    // by ear. pw-play routes to the default sink, i.e. it sounds at the level
+    // just set. tickCooldown turns the per-pixel onMoved stream into ~12/s.
+    readonly property string tickSound: "/usr/share/sounds/freedesktop/stereo/audio-volume-change.oga"
+    function tick(): void {
+        if (tickCooldown.running)
+            return
+        Quickshell.execDetached(["pw-play", tickSound])
+        tickCooldown.start()
     }
 
     // Output sinks only (exclude sources and stream nodes). Recomputed when
@@ -198,7 +216,10 @@ Item {
                     to: 1
                     stepSize: 0.01
                     value: panel.level
-                    onMoved: panel.setVolume(value)
+                    onMoved: {
+                        panel.setVolume(value)
+                        panel.tick()
+                    }
 
                     background: Rectangle {
                         x: volSlider.leftPadding

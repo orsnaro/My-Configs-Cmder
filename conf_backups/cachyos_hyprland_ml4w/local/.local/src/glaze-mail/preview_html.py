@@ -226,11 +226,23 @@ def _document(fragment: str, other_uri: str, *, images: bool, count: int) -> str
               "media-src 'none'; style-src 'unsafe-inline'; img-src data:" + (' https:' if images else '') + ';')
     label = 'Block images' if images else f'Load images ({count})'
     state = 'Images on · may track opens.' if images else 'Images off · loading may track opens.'
+    # Dark-scheme overrides use !important: the sanitizer drops '!' from email
+    # inline styles, so these win over inline white backgrounds/dark text.
     css = ('body{margin:0 auto;padding:1rem 1rem 4rem;max-width:1000px;background:#fff;color:#222;'
            'font:16px/1.5 sans-serif;overflow-wrap:anywhere}img,table{max-width:100%}'
            '.preview-controls{position:fixed;bottom:0;left:0;right:0;background:#f1f3ed;color:#222;'
            'padding:.35rem .75rem;border-top:1px solid #bac0af;z-index:1000;font:14px/1.4 sans-serif}'
            '.preview-controls a{color:#314d10;font-weight:bold}pre{white-space:pre-wrap}'
+           '@media(prefers-color-scheme:dark){:root{color-scheme:dark}'
+           'html,body{background:#14161a!important;color:#e6e9ee!important}'
+           'div,table,tbody,thead,tfoot,tr,td,th,section,article,main,header,footer,span,p,li,blockquote,pre,code'
+           '{background-color:transparent!important}'
+           'h1,h2,h3,h4,h5,h6,p,li,span,div,td,th,blockquote,pre,code,small,strong,em,b,i,u,s,del,sub,sup,dt,dd,dl,caption'
+           '{color:#e6e9ee!important}'
+           'a{color:#8ab4f8!important}'
+           '.preview-controls{background:#1d2129!important;color:#e6e9ee!important;border-top:1px solid #3a4152!important}'
+           '.preview-controls a{color:#a8c7fa!important}'
+           'hr{border-color:#3a4152!important}}'
            '@media(max-width:240px){body{padding-bottom:8rem}}')
     document = ('<!doctype html><html><head><meta charset="utf-8">'
                 '<meta http-equiv="Content-Security-Policy" content="' + escape(policy, quote=True) + '">'
