@@ -1,0 +1,19 @@
+{
+  "upstream_tag": "v0.1.14-3",
+  "upstream_commit": "93afa10ce1be2b83ac33d7eee6f4943b38b33422",
+  "original_binary_sha256": "d3f0f11285e2f61af63ef4d3ceac176d8c64c4ad9f149ef9e6c61081e3b21a59",
+  "patched_binary_sha256": "e95e1e6086533fff1f164111bfd6d937b48f429905432457119175d182831582",
+  "patch_sha256": "a127a9c96d91ef99f6168564ccc7de44eadec32e616bad2e7a5fdb03ff3ee21a",
+  "protected_files_sha256": {
+    "/home/narol/.config/hypr/custom.lua": "2d56258a6760ea3a07b40225880442d3c75eb4114315121335d7d4975c0c80b6",
+    "/home/narol/.config/hypr/sherlock_session.lua": "0763d5dd0e48d5783cce40d1a62b852eb64621ebb5ec04a513ce55c48a6d712b",
+    "/home/narol/.config/systemd/user/sherlock.service": "b7e45e3dca12a0af221e1a37af178f22aa075a39bd41f4929b5ca02154699d2a",
+    "/home/narol/.config/sherlock/config.toml": "063e21e2b13f6832a52149fd0fa3ce6bce90ee619963bb6d608dcd8000fba44b",
+    "/home/narol/.config/sherlock/fallback.json": "76364ce5628d7afd122f53fefa7f1df348d3c9cee1bfe9d9fbda10eee0321476",
+    "/home/narol/.local/share/sherlock-integration/sherlock_ipc.py": "ccdb828b72e6c81ed8ea4601e370853f3e9e9233da59701d8d9d553a7766854d",
+    "/home/narol/.local/share/sherlock-integration/sherlock-launch": "02dd1a8b411fc1387605ff10e94a64b4a5e4ebb7726f3ec74820793683b9761e"
+  },
+  "new_runtime_dependencies": [],
+  "new_services_or_watchers": [],
+  "backup": "/home/narol/.local/state/sherlock-migration/20261103-emoji-usage-6m6tsq88"
+}

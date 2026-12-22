@@ -22,7 +22,9 @@ Window {
     height: 64
 
     // blueman-tray + normal/active/disabled tray states, then live menu icons.
+    // anomaly.hex-symbolic: Hex tray icon (shell-local overlay symlink).
     readonly property var requiredNames: [
+        "anomaly.hex-symbolic",
         "blueman-tray",
         "bluetooth-symbolic",
         "blueman-active",
@@ -130,7 +132,7 @@ Window {
             return
         }
 
-        console.log("PASS: blueman tray/menu icons render at 16px and 18px; inherited icons intact")
+        console.log("PASS: blueman + hex tray/menu icons render at 16px and 18px; inherited icons intact")
         Qt.exit(0)
     }
 

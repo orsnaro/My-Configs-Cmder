@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
+from urllib.parse import urlencode
 import os
 import shlex
 import sys
+
+import oauth
 
 
 CONFIG_DIRECTORY = Path.home() / ".config/glaze-mail/eval"
@@ -19,12 +22,21 @@ def _command(*paths: Path, prefix: tuple[str, ...] = (), suffix: tuple[str, ...]
     return shlex.join([*prefix, *(str(path) for path in paths), *suffix])
 
 
-def render_accounts(helper_python: Path, oauth_script: Path) -> str:
+def render_accounts(helper_python: Path, oauth_script: Path, *, client_id: str, client_secret: str) -> str:
     command = _command(helper_python, oauth_script, prefix=("/usr/bin/timeout", "30s"), suffix=("token",))
+    incoming_command = _command(helper_python, oauth_script, prefix=("/usr/bin/timeout", "30s"), suffix=("refresh-token",))
+    if any(not isinstance(value, str) or not value or any(c in value for c in "\r\n\x00")
+           for value in (client_id, client_secret)):
+        raise ValueError("Native IMAP refresh requires valid mail OAuth client settings")
+    parameters = urlencode({
+        "token_endpoint": "https://oauth2.googleapis.com/token",
+        "client_id": client_id, "client_secret": client_secret,
+    })
     return (
         "[Central Gmail - online evaluation]\n"
-        "source = imaps+xoauth2://omar.rashad.dev%40gmail.com@imap.gmail.com:993\n"
-        f"source-cred-cmd = {command}\n"
+        f"source = imaps+xoauth2://omar.rashad.dev%40gmail.com@imap.gmail.com:993?{parameters}\n"
+        # Incoming commands run at startup; native OAuth must renew on reconnect.
+        f"source-cred-cmd = {incoming_command}\n"
         "from = omar.rashad.dev@gmail.com\n"
         "default = INBOX\ncache-headers = true\ncheck-mail = 5m\n"
         "outgoing = smtps+xoauth2://omar.rashad.dev%40gmail.com@smtp.gmail.com:465\n"
@@ -87,8 +99,12 @@ def main() -> int:
     source = Path(__file__).resolve().parent
     python = Path.home()/".config/gcal/.venv/bin/python"
     try:
+        credentials = oauth._read_credentials(oauth.STATE_DIRECTORY / "oauth.json")
         write_new_config(CONFIG_DIRECTORY, {
-            "accounts.conf": render_accounts(python, source/"oauth.py"),
+            "accounts.conf": render_accounts(
+                python, source/"oauth.py", client_id=credentials.get("client_id", ""),
+                client_secret=credentials.get("client_secret", ""),
+            ),
             "aerc.conf": render_aerc(python, source/"toast.py"),
         })
         print(f"One-account evaluation configuration saved to {CONFIG_DIRECTORY}")

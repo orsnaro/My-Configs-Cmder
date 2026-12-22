@@ -60,16 +60,32 @@ Reopen the saved draft, finish editing and exit Nano with **F2**, or use
 `:recall -s` to go straight to review. Press **y** only when ready to send.
 No automatic restart or test email is performed by the setup.
 
+## Long-running Gmail authentication
+
+Incoming IMAP uses aerc's native OAuth refresh on each connection/reconnection,
+instead of reusing the startup access token after its roughly one-hour expiry.
+The existing helper supplies a refresh token at startup; outgoing SMTP keeps
+using the existing access-token command unchanged. There is no additional
+daemon, timer, polling loop, dependency, or idle process.
+
+The private 0600 accounts.conf contains the mail OAuth client settings, not
+access/refresh tokens. Aerc keeps its small owner-only native refresh-token cache
+under the existing mail cache directory. Calendar credentials are untouched.
+Save any drafts and close/reopen mail once to activate the account change;
+`:reload -C`/`:reload -B` cannot activate it. No automatic restart is performed.
+
 ## HTML preview
 
 Once activated, HTML is selected before plaintext. `o`/`O` open the selected HTML
 part as a sanitized local page in the normal HTTPS-default browser/profile.
-With Brave on Hyprland, each preview opens in standard app mode, without the
-normal browser toolbar or tab bar, tiled directly to the right of aerc at startup,
-without moving/swapping it after opening. It keeps the
-normal browser profile; multiple previews use separate windows, not tabs.
-Placement targets the preview/aerc pair, without changing browser defaults or
-global compositor rules for other browser/webapp windows.
+With Brave or Firefox on Hyprland, each preview opens in a separate app-style
+window (Brave app mode, or the Firefox app profile with its chromeless chrome),
+tiled directly to the right of aerc. Brave preselects the split before mapping;
+Firefox previews have no distinguishing class or title at map time, so the
+preview launcher briefly suspends the normal-browser workspace rule while the
+window maps, then restores focus to aerc. Multiple previews use separate
+windows, not tabs. Placement targets the preview/aerc pair; no other
+browser/webapp windows are affected.
 The preview-only startup hook is temporary; it does not edit saved Hyprland
 settings. If preparation fails, the helper refuses to open a misplaced preview.
 Plain-text-only parts still open in standalone GNOME Text Editor; attachments

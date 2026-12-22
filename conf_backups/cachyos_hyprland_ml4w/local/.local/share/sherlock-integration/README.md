@@ -67,44 +67,23 @@ The native reset/readiness helper is on demand, not a daemon. Its startup check 
 
 ## Emoji usage ordering — 2026-11-03
 
-Super+period keeps the native grid, with **most-used emoji first and most-recent selection breaking ties**. Typing uses the existing search/filter/scorer; clearing the query restores usage order. Unused emoji retain their original order. Only explicit selections count, with skin-tone choices grouped under their base emoji. Browsing, searching and cancellation do not count. Learning starts with new selections; clipboard history is never inspected or imported.
+Super+period keeps the native emoji grid: most-used emoji come first, with most-recent selection breaking ties. Typing uses the existing search/filter/scoring; clearing the query restores the usage-ordered grid. Unused emoji retain their original order. Only explicit emoji selections count, including skin-tone choices grouped under their base emoji. Browsing, searching and cancellation do not count. History starts with selections made after this change; no clipboard history is inspected or imported.
 
-`emoji-usage.patch` changes four Rust source files in Sherlock **v0.1.14-3**, adding no dependencies, service, process, watcher, timer, thread or resident history table. History is read only on grid creation/selection and atomically saved only on selection. Ordering precedes the existing 77-result filter so a previously used emoji anywhere in the dataset can reach the first row. Nonempty-query matching/scoring, wrappers, shortcuts and the service unit are unchanged.
+This is a small native patch to the same `v0.1.14-3` release (four Rust source files, no added dependency). There is no extra service, process, watcher, timer, thread or resident history table. The compact history is read on grid creation/selection and atomically saved only on selection. Search matching/scoring, service configuration and launcher wrappers are unchanged. The first 77 default candidates are chosen after usage ordering so previously used emoji anywhere in the dataset can appear first.
 
-The private history is `$XDG_DATA_HOME/sherlock/emoji-usage.json` (normally `~/.local/share/sherlock/emoji-usage.json`; upstream's existing `~/.sherlock` directory takes precedence if present). Missing/corrupt history falls back to the original order; write failure does not block selection. To reset, close the picker and move that file aside. No history, binary, machine-local build record or rollback snapshot is published here.
+Usage is stored privately in `$XDG_DATA_HOME/sherlock/emoji-usage.json` (normally `~/.local/share/sherlock/emoji-usage.json`; upstream's existing `~/.sherlock` legacy directory takes precedence if present). Missing/corrupt history falls back to default order, and write failure does not block selection. To reset usage, close the picker and move that file aside. No migration, cleanup job or background tracking is installed.
 
-### Rebuild and install manually
-
-`RESTORE.sh` copies the patch; it does **not** download, compile or install Sherlock. The official binary documented in `CURRENT-RESTORE.md` remains an unpatched fallback. `provenance.json` continues to describe that official binary, not this locally modified build. This patch targets upstream GPL-3.0 source; retain the upstream `LICENSE` in the build checkout.
-
-After restoring these integration files, install Rust/Cargo, a C linker, `glib-compile-resources` and the GTK4/layer-shell development dependencies required by the pinned upstream source. Build in a fresh directory; the commit check prevents applying against a moved tag. The nine added tests use disposable fixtures below `/tmp/opencode`:
+`provenance.json` continues to describe the original official binary. `emoji-usage-build.json` records the local build's digests, pinned source commit, unchanged protected configuration hashes and original executable backup directory. The reproducible source diff, including nine unit tests, is `emoji-usage.patch`:
 
 ```bash
-mkdir -p /tmp/opencode
-build_dir=$(mktemp -d /tmp/opencode/sherlock-emoji-build.XXXXXXXX)
-git clone --depth 1 --branch v0.1.14-3 https://github.com/Skxxtz/sherlock.git "$build_dir"
-cd "$build_dir"
-test "$(git rev-parse HEAD)" = 93afa10ce1be2b83ac33d7eee6f4943b38b33422 || exit 1
+git clone --depth 1 --branch v0.1.14-3 https://github.com/Skxxtz/sherlock.git sherlock-emoji-src
+cd sherlock-emoji-src
 git switch -c feat/emoji-usage-order
-git apply --check "$HOME/.local/share/sherlock-integration/emoji-usage.patch"
 git apply "$HOME/.local/share/sherlock-integration/emoji-usage.patch"
-CARGO_BUILD_JOBS=2 RUSTFLAGS='-C linker=/usr/bin/cc' nice -n 10 cargo test --locked
-CARGO_BUILD_JOBS=2 RUSTFLAGS='-C linker=/usr/bin/cc' nice -n 10 cargo build --release --locked
+CARGO_BUILD_JOBS=2 RUSTFLAGS='-C linker=/usr/bin/cc' cargo test --locked
+CARGO_BUILD_JOBS=2 RUSTFLAGS='-C linker=/usr/bin/cc' cargo build --release --locked
 ```
 
-Only after both commands succeed, install over an existing working Sherlock setup. Back up the current executable and atomically replace it; do not overwrite a running executable in place:
+To undo this patch, stop `sherlock.service`, restore `sherlock.original` from the backup named in `emoji-usage-build.json` to `~/.local/bin/sherlock`, then start the same service. Compare installed digests first so later changes are not overwritten. The history file can remain inert. No shortcut/configuration rollback is needed.
 
-```bash
-mkdir -p "$HOME/.local/state" "$HOME/.local/bin"
-backup_dir=$(mktemp -d "$HOME/.local/state/sherlock-emoji-usage.XXXXXXXX")
-cp -p -- "$HOME/.local/bin/sherlock" "$backup_dir/sherlock.original"
-printf 'Original executable backup: %s\n' "$backup_dir/sherlock.original"
-staged=$(mktemp "$HOME/.local/bin/.sherlock-emoji.XXXXXXXX")
-install -m755 target/release/sherlock "$staged"
-mv -T -- "$staged" "$HOME/.local/bin/sherlock"
-systemctl --user restart sherlock.service
-```
-
-Keep the printed/saved `backup_dir` path. To undo, stop the existing service, restore that `sherlock.original` to `~/.local/bin/sherlock`, and start the same service. Compare digests before restoring so later changes are not overwritten. The history file can remain inert; no shortcut/configuration rollback is needed.
-
-Verification of this exact patch: **10 native tests** (nine new), the existing **36 Python integration tests**, and Lua toggle/hit-test/lifecycle checks passed. The installed binary passed isolated GUI checks for frequency/recency ordering, search/clear, restart persistence, default/tone selection and cancellation; synthetic XDG data and the existing runtime field override prevented personal clipboard access. Four emoji/app transitions, synthetic history cancellation and forty stable-PID app reopen cycles passed before/after. Short hidden-idle CPU samples were 0% in both builds; this is not a zero-memory/activation-cost guarantee. Review was inline because the configured free reviewer quota was exhausted. No physical shortcut or reboot test is claimed.
+Verification: 10 native unit tests, the existing 36 Python integration tests, and the existing Lua toggle/hit-test/lifecycle checks pass. The installed executable also passed isolated native GUI checks for ordering, search/clear, restart persistence, default/tone selection and cancellation; copying was disabled using the existing runtime field option and all history was synthetic. Four emoji/app transitions, synthetic clipboard cancellation and forty stable-PID app reopen cycles pass before and after. Short hidden-idle CPU samples were 0% in both builds (open: 3.499% before, 3.0% after); this is not a zero-memory/activation-cost guarantee. Source review was inline because the configured free reviewer quota was exhausted. No physical shortcut/reboot test is claimed.

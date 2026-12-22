@@ -44,7 +44,7 @@ PanelWindow {
     // panels extend below the band, where tiled windows would cover them, so
     // raise the bar to the top layer only while a panel is open.
     WlrLayershell.layer: (root.calendarOpen || root.mediaOpen || root.sysOpen
-        || root.volumeOpen) ? WlrLayer.Top : WlrLayer.Bottom
+        || root.volumeOpen || root.quotaOpen) ? WlrLayer.Top : WlrLayer.Bottom
     // Keyboard focus is owned by the HyprlandFocusGrab below (the same primitive
     // the Calendar/Power popups use), not by the layer-shell focus mode. A
     // WlrKeyboardFocus.Exclusive grab held the keyboard until Escape and left
@@ -64,11 +64,12 @@ PanelWindow {
     // normally, while a click in another window clears it and closes both.
     HyprlandFocusGrab {
         windows: [root]
-        active: root.barExpanded || root.calendarOpen || root.mediaOpen || root.sysOpen || root.volumeOpen
+        active: root.barExpanded || root.calendarOpen || root.mediaOpen || root.sysOpen || root.volumeOpen || root.quotaOpen
         onCleared: {
             root.calendarOpen = false
             root.mediaOpen = false
             root.volumeOpen = false
+            quotaPanelState.close()
             sysState.close()
             root.barExpanded = false
         }
@@ -81,7 +82,7 @@ PanelWindow {
     // collapsing the bar (see keyHandler below).
     Shortcut {
         sequence: "Escape"
-        enabled: root.calendarOpen || root.mediaOpen || root.volumeOpen || root.sysOpen
+        enabled: root.calendarOpen || root.mediaOpen || root.volumeOpen || root.sysOpen || root.quotaOpen
         onActivated: {
             if (root.calendarOpen)
                 root.calendarOpen = false
@@ -89,7 +90,11 @@ PanelWindow {
                 root.mediaOpen = false
             else if (root.volumeOpen)
                 root.volumeOpen = false
-            else
+            else if (root.quotaOpen) {
+                if (quotaPanel.dismissInline())
+                    return
+                quotaPanelState.close()
+            } else
                 sysState.close()
         }
     }
@@ -118,7 +123,7 @@ PanelWindow {
         "pill":   { "collapsedWidth": 0, "expandedWidth": 680, "radius": 12, "animationDuration": 350 },
         "modules":{ "left": ["launcher", "logo", "workspaces", "title", "media"],
                     "center": ["weather", "clock", "swaync"],
-                    "right": ["cpu", "mem", "updates", "battery", "powerprofile", "systemtray", "mic", "volume", "keyboard", "power"] },
+                    "right": ["quota", "cpu", "updates", "battery", "powerprofile", "systemtray", "mic", "volume", "keyboard", "power"] },
         "border": { "width": 2, "colorTop": "", "colorBottom": "" },
         "opacity":{ "collapsed": 0.6, "expanded": 0.8 },
         "clock":  { "format": "h:mm AP", "dateFormat": "ddd, dd MMM", "calendarCommand": "" },
@@ -299,7 +304,7 @@ PanelWindow {
     // toggle" is bound to a key and used by the waybar clock, neither of which
     // knows or cares whether this bar is the one on screen. The pill itself is
     // hidden in that case (see below).
-    visible: (barEnabled || calendarPanel.showPanel || mediaPanel.showPanel || sysPanel.showPanel || volumePanel.showPanel) && ready
+    visible: (barEnabled || calendarPanel.showPanel || mediaPanel.showPanel || sysPanel.showPanel || volumePanel.showPanel || quotaPanel.showPanel) && ready
     // The pill is centred in the reserved band (see pill.revealedOffset), so
     // its lower edge sits at half the band plus half the pill. Reserve down to
     // that edge plus 20px of clear padding, matching DP-2's 21px bottom gap
@@ -356,7 +361,7 @@ PanelWindow {
     // while the bar is expanded for keyboard navigation, and while a tray menu is
     // open (the tray lives in the right area, which the reveal keeps on screen).
     readonly property bool revealed: !autohide || root.pointerHeld
-        || root.barExpanded || root.trayMenuOpen || root.calendarOpen || root.volumeOpen
+        || root.barExpanded || root.trayMenuOpen || root.calendarOpen || root.volumeOpen || root.quotaOpen
 
     // The pointer's hover, held for bar.hideDelay ms after it leaves. Without the
     // grace period the bar snaps shut on every momentary gap in the hover:
@@ -424,6 +429,69 @@ PanelWindow {
     // Shared system metrics dropdown for the CPU/RAM pills.
     SystemPanelState { id: sysState }
     readonly property bool sysOpen: sysState.isOpen
+    // AI-quota dropdown: same hover/pin open-state semantics as the system
+    // panel, plus the single cache/collector owner (QuotaState).
+    SystemPanelState { id: quotaPanelState }
+    readonly property bool quotaOpen: quotaPanelState.isOpen
+    property var quotaRefGpt: null
+    property var quotaRefGo: null
+    property var quotaRefMuse: null
+    property var quotaRefGroup: null
+    // The standalone pill that keeps the popup reachable while no reading is
+    // shown: the first placed one in Go/GPT/Muse order. Null once any reading
+    // is back, or when a grouped module is placed, so exactly one pill renders
+    // the fallback "AI". Reads `weekly` (not `collapsed`, which is derived from
+    // this selection) to avoid a binding cycle.
+    readonly property var quotaFallback: {
+        if (root.quotaRefGroup)
+            return null
+        const refs = [root.quotaRefGo, root.quotaRefGpt, root.quotaRefMuse]
+        for (let i = 0; i < refs.length; i++)
+            if (refs[i] && refs[i].weekly !== null)
+                return null
+        for (let i = 0; i < refs.length; i++)
+            if (refs[i])
+                return refs[i]
+        return null
+    }
+    // Mixed group + standalone Go layouts can put two openers on the bar, so
+    // the popup must cancel both close timers on a pointer handoff and may only
+    // arm a visible one: a hidden Go's delayed close would dismiss a popup the
+    // visible opener is still holding.
+    QtObject {
+        id: quotaHoverPair
+        function cancelClose(): void {
+            if (root.quotaRefGroup)
+                root.quotaRefGroup.cancelClose()
+            if (root.quotaRefGo)
+                root.quotaRefGo.cancelClose()
+        }
+        function scheduleClose(): void {
+            if (root.quotaRefGroup)
+                root.quotaRefGroup.scheduleClose()
+            if (root.quotaRefGo && !root.quotaRefGo.collapsed)
+                root.quotaRefGo.scheduleClose()
+        }
+    }
+    // Pointer over a quota opener, ignoring keyboard focus: a focused sibling
+    // must not keep the unpinned popup open once the pointer has left.
+    function quotaPointerOver(ref): bool {
+        if (!ref || ref.collapsed || !ref.visible || !hoverHandler.hovered)
+            return false
+        return ref.contains(ref.mapFromItem(pill, hoverHandler.point.position))
+    }
+    // Popup x captured when it opens: the open panel must not chase a pill that
+    // collapses (or a bar that resizes) underneath the pointer.
+    property real openedQuotaX: 0
+    onQuotaOpenChanged: {
+        if (!root.quotaOpen)
+            return
+        root.openedQuotaX = quotaPanel.anchorX()
+    }
+    QuotaState {
+        id: quotaState
+        onToggleRequested: quotaPanelState.toggle()
+    }
 
     // The placed clock module, tracked so the panel can be centered under it.
     property var clockRef: null
@@ -550,6 +618,78 @@ PanelWindow {
     Component { id: cPowerProfile; PowerProfileModule {} }
     Component { id: cKeyboard; KeyboardLayoutModule {} }
     Component { id: cPomo;      PomoModule {} }
+    Component {
+        id: cGptQuota
+        QuotaPill {
+            providerId: "gpt"
+            label: "GPT"
+            state: quotaState
+            fallbackOpener: root.quotaFallback === this
+            onToggleRequested: quotaPanelState.toggle()
+            onOpenRequested: quotaPanelState.hoverOpen()
+            onCloseRequested: quotaPanelState.hoverClose()
+            onCollapsedChanged: Qt.callLater(root.rebuildNavItems)
+            Component.onCompleted: root.quotaRefGpt = this
+            Component.onDestruction: {
+                if (root.quotaRefGpt === this)
+                    root.quotaRefGpt = null
+            }
+        }
+    }
+    Component {
+        id: cGoQuota
+        QuotaPill {
+            providerId: "go"
+            label: "Go"
+            state: quotaState
+            fallbackOpener: root.quotaFallback === this
+            onToggleRequested: quotaPanelState.toggle()
+            onOpenRequested: quotaPanelState.hoverOpen()
+            onCloseRequested: if (!root.quotaPointerOver(root.quotaRefGroup))
+                quotaPanelState.hoverClose()
+            onCollapsedChanged: Qt.callLater(root.rebuildNavItems)
+            Component.onCompleted: root.quotaRefGo = this
+            Component.onDestruction: {
+                if (root.quotaRefGo === this)
+                    root.quotaRefGo = null
+            }
+        }
+    }
+    Component {
+        id: cMuseQuota
+        QuotaPill {
+            providerId: "muse"
+            label: "Muse"
+            state: quotaState
+            fallbackOpener: root.quotaFallback === this
+            onToggleRequested: quotaPanelState.toggle()
+            onOpenRequested: quotaPanelState.hoverOpen()
+            onCloseRequested: quotaPanelState.hoverClose()
+            onCollapsedChanged: Qt.callLater(root.rebuildNavItems)
+            Component.onCompleted: root.quotaRefMuse = this
+            Component.onDestruction: {
+                if (root.quotaRefMuse === this)
+                    root.quotaRefMuse = null
+            }
+        }
+    }
+
+    Component {
+        id: cQuota
+        QuotaGroupModule {
+            state: quotaState
+            onToggleRequested: quotaPanelState.toggle()
+            onOpenRequested: quotaPanelState.hoverOpen()
+            onCloseRequested: if (!root.quotaPointerOver(root.quotaRefGo))
+                quotaPanelState.hoverClose()
+            onCollapsedChanged: Qt.callLater(root.rebuildNavItems)
+            Component.onCompleted: root.quotaRefGroup = this
+            Component.onDestruction: {
+                if (root.quotaRefGroup === this)
+                    root.quotaRefGroup = null
+            }
+        }
+    }
 
     readonly property var moduleComponents: ({
         "terminal":   cTerminal,
@@ -571,7 +711,11 @@ PanelWindow {
         "battery":      cBattery,
         "powerprofile": cPowerProfile,
         "keyboard":     cKeyboard,
-        "pomo":         cPomo
+        "pomo":         cPomo,
+        "gptquota":    cGptQuota,
+        "goquota":     cGoQuota,
+        "musequota":   cMuseQuota,
+        "quota":       cQuota
     })
 
     // --- KEYBOARD NAVIGATION ---
@@ -752,7 +896,8 @@ PanelWindow {
     readonly property int mediaReserve: mediaPanel.implicitHeight + 40
     readonly property int sysReserve: sysPanel.implicitHeight + 40
     readonly property int volumeReserve: volumePanel.implicitHeight + 40
-    implicitHeight: bandHeight + Math.max(calendarReserve, mediaReserve, sysReserve, volumeReserve)
+    readonly property int quotaReserve: quotaPanel.implicitHeight + 40
+    implicitHeight: bandHeight + Math.max(calendarReserve, mediaReserve, sysReserve, volumeReserve, quotaReserve)
 
     // With autohide off the whole band takes pointer input, exactly as before.
     // While autohiding only the pill and a full-width strip at the top of the
@@ -780,6 +925,8 @@ PanelWindow {
     readonly property int sysTop: Math.max(0, Math.round(sysPanel.y))
     // Top edge of the volume dropdown, same clamp.
     readonly property int volumeTop: Math.max(0, Math.round(volumePanel.y))
+    // Top edge of the quota dropdown, same clamp.
+    readonly property int quotaTop: Math.max(0, Math.round(quotaPanel.y))
 
     // The bar's regions are dropped entirely when the bar is switched off, so a
     // window kept mapped only to show the calendar does not swallow clicks
@@ -860,6 +1007,16 @@ PanelWindow {
                     - root.volumeTop)
                 : 0
         }
+        // The quota dropdown, same deal.
+        Region {
+            x: Math.round(quotaPanel.x)
+            y: root.quotaTop
+            width: root.quotaOpen ? Math.round(quotaPanel.width) : 0
+            height: root.quotaOpen
+                ? Math.max(0, Math.round(quotaPanel.y + quotaPanel.height)
+                    - root.quotaTop)
+                : 0
+        }
     }
 
     // A click anywhere in this window that is not on a panel or on a module
@@ -867,12 +1024,13 @@ PanelWindow {
     // Declared before the pill and the panels so both get the click first.
     MouseArea {
         anchors.fill: parent
-        enabled: root.calendarOpen || root.mediaOpen || root.sysOpen || root.volumeOpen
+        enabled: root.calendarOpen || root.mediaOpen || root.sysOpen || root.volumeOpen || root.quotaOpen
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onClicked: {
             root.calendarOpen = false
             root.mediaOpen = false
             root.volumeOpen = false
+            quotaPanelState.close()
             sysState.close()
         }
     }
@@ -1069,6 +1227,15 @@ PanelWindow {
         RowLayout {
             id: centerArea
             anchors.centerIn: parent
+            // Center the clock itself, not the whole center row: weather,
+            // pomo and the bell have unequal widths, so centering the row
+            // would leave the clock off-center.
+            anchors.horizontalCenterOffset: {
+                const holder = root.clockRef ? root.clockRef.parent : null
+                if (!holder)
+                    return 0
+                return centerArea.implicitWidth / 2 - holder.x - holder.width / 2
+            }
             spacing: 14
 
             Repeater {
@@ -1076,6 +1243,11 @@ PanelWindow {
                 model: root.settings.modules.center
                 Loader {
                     Layout.alignment: Qt.AlignVCenter
+                    // Tighten all center pairs (weather/clock, clock/pomo,
+                    // pomo/bell): weather pads 6px on its right, pomo 6px on
+                    // its left, and the bell button 6px on its left.
+                    Layout.rightMargin: (modelData === "weather" || modelData === "clock") ? -8 : 0
+                    Layout.leftMargin: modelData === "swaync" ? -13 : 0
                     sourceComponent: root.moduleComponents[modelData] || null
                     onLoaded: Qt.callLater(root.rebuildNavItems)
                 }
@@ -1108,6 +1280,13 @@ PanelWindow {
                     // Pull the volume pill closer to the mic pill; the row
                     // spacing is otherwise uniform for all modules.
                     Layout.leftMargin: modelData === "volume" ? -8 : 0
+                    // The tray chip reserves 8px of padding plus 1px inside
+                    // each 20px icon cell on its right, while the keyboard and
+                    // mic pills are tight; cancel that extra against the 14px
+                    // row gap so tray→keyboard matches keyboard→mic.
+                    Layout.rightMargin: modelData === "systemtray"
+                        ? -(1 + (root.settings.systemtray.chip ? 8 : 0))
+                        : 0
                     sourceComponent: root.moduleComponents[modelData] || null
                     // Collapse the layout slot when the module marks itself
                     // collapsed (e.g. the updates module with no pending
@@ -1244,5 +1423,58 @@ PanelWindow {
 
         readonly property int volumeGap: 20
         openY: Math.round(pill.y + pill.height + volumeGap - cardInset)
+    }
+
+    // ==========================================
+    // QUOTA DROPDOWN
+    // ==========================================
+    // AI subscription quotas for the GPT/Go/Muse pills, hanging under the
+    // Go pill (present whenever the quota modules are placed).
+    QuotaPanel {
+        id: quotaPanel
+
+        isOpen: root.quotaOpen
+        quotaState: quotaState
+        modA: root.quotaRefGroup && root.quotaRefGo
+            ? quotaHoverPair
+            : (root.quotaRefGroup ? root.quotaRefGroup : root.quotaRefGo)
+        modB: root.quotaRefGpt
+        modC: root.quotaRefMuse
+
+        // Closed x: the opener's centre, accumulated up the item tree to the
+        // panel's parent so every layout x is a binding dependency (mapToItem
+        // results are not captured), clamped on screen. The tree is
+        // translation-only. The grouped module wins; standalone layouts use
+        // their first visible pill.
+        function anchorX(): real {
+            let ref = root.quotaRefGroup && !root.quotaRefGroup.collapsed
+                ? root.quotaRefGroup : null
+            if (!ref)
+                ref = [root.quotaRefGo, root.quotaRefGpt, root.quotaRefMuse]
+                    .find(candidate => candidate && !candidate.collapsed)
+            if (!ref)
+                return Math.round((root.width - width) / 2)
+            let item = ref
+            let center = ref.width / 2
+            while (item && item !== quotaPanel.parent) {
+                center += item.x
+                item = item.parent
+            }
+            // No common ancestor (e.g. a detached holder): centre on the bar.
+            if (!item)
+                return Math.round((root.width - width) / 2)
+            return Math.round(Math.max(8,
+                Math.min(root.width - width - 8, center - width / 2)))
+        }
+
+        // While open the panel keeps the x it opened at (still clamped, in case
+        // the screen shrank) instead of following a pill that collapses.
+        x: root.quotaOpen
+            ? Math.round(Math.max(8,
+                Math.min(root.width - width - 8, root.openedQuotaX)))
+            : anchorX()
+
+        readonly property int quotaGap: 26
+        openY: Math.round(pill.y + pill.height + quotaGap - cardInset)
     }
 }

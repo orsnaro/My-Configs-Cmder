@@ -18,7 +18,12 @@ done < "$HOME/.config/hypr/glaze-apps.tsv"
 while IFS=$'\t' read -r address class current floating fullscreen mapped pinned title; do
     [[ $address =~ ^0x[[:xdigit:]]+$ ]] || continue
     target=${destination[$class]:-}
-    [[ -n $target && $current =~ ^[0-9]+$ && $mapped == true && $pinned != true && $fullscreen == 0 ]] || continue
+    # Plain Firefox has no TSV row (aerc previews share its class); route only
+    # the real browser back to search, leaving previews where mail placed them.
+    if [[ -z $target && $class == firefox && $title != 'aerc Mail preview'* ]]; then
+        target=3
+    fi
+    [[ -n $target && $current =~ ^[0-9]+$ && $mapped == true && $pinned != true && ( $fullscreen == 0 || $fullscreen == 1 ) ]] || continue
     [[ $title != *Picture-in-Picture* && $title != *picture-in-picture* ]] || continue
 
     # Only classes whose main windows are safe to retile until the floating
@@ -31,6 +36,9 @@ while IFS=$'\t' read -r address class current floating fullscreen mapped pinned 
         esac
     fi
     if [[ $current != "$target" ]]; then
+        if [[ $fullscreen == 1 ]]; then
+            hyprctl dispatch "hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"unset\", window = \"address:$address\" })" >/dev/null
+        fi
         hyprctl dispatch "hl.dsp.window.move({ workspace = \"$target\", follow = false, window = \"address:$address\" })" >/dev/null
     fi
 done < <(hyprctl clients -j | jq -r '.[] | [

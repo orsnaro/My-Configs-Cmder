@@ -66,9 +66,12 @@ assert(focus_spotify.workspace == "8", "Spotify taskbar tab must focus workspace
 -- Ordinary Firefox browser windows stay on search (ws3); previews starting with
 -- "aerc Mail preview" are excluded from the class-only route via negative: title.
 local browser = assert(rules["focus-browser"], "missing ordinary Firefox route")
-assert(browser.match.class == "^(brave-browser|firefox)$", "ordinary Firefox route must cover Brave+Firefox")
+assert(browser.match.class == "^(brave-browser|firefox|chromium)$", "ordinary browser route must cover Brave+Firefox+Chromium")
 assert(browser.match.title == "negative:^aerc Mail preview", "preview windows must be excluded from ws3 routing")
 assert(browser.workspace == "3", "ordinary Firefox windows must keep routing to search")
+local pip = assert(rules["browser-pip-float"], "missing browser PiP float exception after focus-browser")
+assert(pip.float == true and pip.pin == true, "browser PiP must float pinned despite focus-browser float=false")
+assert(pip.match.class == "^(brave-browser|firefox|chromium)$", "PiP exception must cover the three browsers")
 assert(rules["glaze-app-firefox"] == nil, "plain firefox must not get a TSV route: previews share its class")
 
 -- Brave regression guards (parallel phase keeps them; cutover swap happens later).

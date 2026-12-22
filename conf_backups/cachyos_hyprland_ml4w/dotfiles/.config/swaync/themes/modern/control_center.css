@@ -183,10 +183,11 @@
 .control-center .notification-row .notification-background .notification {
   background-color: @surface_container;
   border-radius: 10px;
-  margin: 5px 0px;
-  padding: 15px;
-  border: 2px solid @bordercolor;
-  min-height: 2.5em;
+  margin: 4px 0px;
+  padding: 12px;
+  border: 1px solid @outline_variant;
+  border-left: 3px solid @primary;
+  min-height: 2em;
 }
 
 .control-center .notification-row .notification-background .notification.critical {
@@ -197,7 +198,7 @@
   background-color: @hoverbutton;
   border-radius: 5px;
   color: @text;
-  padding: 5px;
+  padding: 4px;
 }
 
 .control-center .notification-row .notification-background .close-button:hover {
@@ -214,11 +215,11 @@ trough highlight {
 /* === Notification Groups === */
 
 .notification-group {
-  margin: 4px 12px 4px 12px;
+  margin: 3px 10px 3px 10px;
 }
 .notification-group-headers {
   font-weight: 900;
-  font-size: 1rem;
+  font-size: 0.8rem;
 }
 
 /* Lower cards stay stacked, but their contents must not draw over the front. */
@@ -236,7 +237,7 @@ trough highlight {
 .notification-group-close-all-button {
   background: @surface_container;
   border-radius: 5px;
-  padding: 5px;
+  padding: 4px;
 }
 
 .notification-group-collapse-button:hover,

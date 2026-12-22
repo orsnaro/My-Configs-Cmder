@@ -13,3 +13,5 @@
 
 # Personal functions:
 # ~/.config/fish/functions/
+# opencode
+fish_add_path /home/narol/.opencode/bin

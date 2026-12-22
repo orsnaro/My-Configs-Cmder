@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mail-only Google consent and short-lived credential command."""
+"""Mail-only Google consent and aerc credential commands."""
 from __future__ import annotations
 
 from collections.abc import Collection, Iterator, Mapping
@@ -172,6 +172,16 @@ def _read_credentials(path: Path) -> dict[str, Any]:
     return document
 
 
+def refresh_token(state_directory: Path) -> str:
+    """Let aerc renew incoming authentication natively on every reconnect."""
+    _guard_mail_path(state_directory)
+    token = _read_credentials(state_directory / "oauth.json").get("refresh_token")
+    if not isinstance(token, str) or not token or \
+            any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in token):
+        raise ValueError("Mail consent is missing a valid refresh token")
+    return token
+
+
 def access_token(state_directory: Path) -> str:
     _guard_mail_path(state_directory)
     with _locked_state(state_directory):
@@ -193,12 +203,14 @@ def access_token(state_directory: Path) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("authorize", "token"))
+    parser.add_argument("command", choices=("authorize", "token", "refresh-token"))
     args = parser.parse_args(argv)
     try:
         if args.command == "authorize":
             authorize(CLIENT_DIRECTORY, STATE_DIRECTORY, EXPECTED_EMAIL)
             print("Separate mail credentials saved for the central Gmail account.")
+        elif args.command == "refresh-token":
+            print(refresh_token(STATE_DIRECTORY))
         else:
             print(access_token(STATE_DIRECTORY))
         return 0

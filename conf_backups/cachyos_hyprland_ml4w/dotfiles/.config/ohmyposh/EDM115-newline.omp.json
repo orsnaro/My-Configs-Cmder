@@ -181,7 +181,7 @@
   "patch_pwsh_bleed": true,
   "final_space": true,
   "palette": {
-    "color0": "#12140d",
+    "color0": "#18130b",
     "color1": "",
     "color2": "",
     "color3": "",
@@ -191,11 +191,11 @@
     "color7": "",
     "color8": "",
     "color9": "",
-    "color10": "#b7d085",
+    "color10": "#f2be6e",
     "color11": "",
     "color12": "",
-    "color13": "#141f00",
+    "color13": "#281800",
     "color14": "",
-    "color15": "#e3e3d8"
+    "color15": "#ede1d4"
   }
 }

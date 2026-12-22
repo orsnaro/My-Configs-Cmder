@@ -62,7 +62,7 @@ RowLayout {
 
     // Workspaces that stay hidden while empty; they appear as soon as they
     // hold windows or take focus. Everything else always shows.
-    readonly property var autoHideIds: [2, 7, 9]
+    readonly property var autoHideIds: [2, 7, 8, 9]
 
     // The workspace ids to render. Unfiltered (center bar): 1..N, where N is
     // at least minWorkspaces and extends to cover the highest-numbered

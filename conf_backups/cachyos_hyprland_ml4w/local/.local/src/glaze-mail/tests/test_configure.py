@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
+from urllib.parse import parse_qs, urlsplit
 import configparser
+import json
 import shlex
 import stat
 
 import configure
+import oauth
+
+
+CLIENT_SETTINGS = {"client_id": "synthetic-client", "client_secret": "synthetic-secret"}
 
 
 class ConfigureTests(TestCase):
@@ -16,25 +24,78 @@ class ConfigureTests(TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def test_one_account_uses_gmail_smtp_without_changing_incoming(self) -> None:
+    def test_one_account_uses_native_imap_refresh_without_changing_smtp(self) -> None:
         parser = configparser.ConfigParser(interpolation=None)
-        parser.read_string(configure.render_accounts(Path("/python with space"), Path("/source/oauth.py")))
+        parser.read_string(configure.render_accounts(Path("/python with space"), Path("/source/oauth.py"), **CLIENT_SETTINGS))
         self.assertEqual(parser.sections(), ["Central Gmail - online evaluation"])
         account = parser[parser.sections()[0]]
-        self.assertEqual(account["source"], "imaps+xoauth2://omar.rashad.dev%40gmail.com@imap.gmail.com:993")
+        source = urlsplit(account["source"])
+        self.assertEqual(source.scheme, "imaps+xoauth2")
+        self.assertEqual(source.hostname, "imap.gmail.com")
+        self.assertEqual(source.port, 993)
+        self.assertEqual(source.username, "omar.rashad.dev%40gmail.com")
+        self.assertIsNone(source.password)
+        self.assertEqual(parse_qs(source.query), {
+            "token_endpoint": ["https://oauth2.googleapis.com/token"],
+            "client_id": ["synthetic-client"], "client_secret": ["synthetic-secret"],
+        })
         self.assertEqual(account["from"], "omar.rashad.dev@gmail.com")
         self.assertEqual(account["default"], "INBOX")
         for key, expected in {
             "outgoing": "smtps+xoauth2://omar.rashad.dev%40gmail.com@smtp.gmail.com:465",
-            "outgoing-cred-cmd": account["source-cred-cmd"],
+            "outgoing-cred-cmd": "/usr/bin/timeout 30s '/python with space' /source/oauth.py token",
         }.items():
             with self.subTest(field=key):
                 self.assertEqual(account.get(key), expected)
         self.assertTrue(account.getboolean("cache-headers"))
         self.assertEqual(account["check-mail"], "5m")
-        self.assertEqual(shlex.split(account["source-cred-cmd"]), ["/usr/bin/timeout", "30s", "/python with space", "/source/oauth.py", "token"])
+        self.assertEqual(shlex.split(account["source-cred-cmd"]), ["/usr/bin/timeout", "30s", "/python with space", "/source/oauth.py", "refresh-token"])
+        self.assertNotIn("synthetic-access", account["source"])
+        self.assertNotIn("synthetic-refresh", account["source"])
         for key in ("aliases", "folders", "folders-exclude", "check-mail-cmd", "password", "debug-log-path", "copy-to"):
             self.assertNotIn(key, account)
+
+    def test_native_imap_client_settings_cannot_inject_query_parameters(self) -> None:
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string(configure.render_accounts(
+            Path("/python"), Path("/oauth.py"),
+            client_id="client&= space/%", client_secret="secret&=+/ #%",
+        ))
+        source = parser["Central Gmail - online evaluation"]["source"]
+        self.assertEqual(parse_qs(urlsplit(source).query), {
+            "token_endpoint": ["https://oauth2.googleapis.com/token"],
+            "client_id": ["client&= space/%"], "client_secret": ["secret&=+/ #%"],
+        })
+        self.assertNotIn(" ", source)
+        self.assertEqual(urlsplit(source).fragment, "")
+
+    def test_native_imap_requires_nonempty_single_line_client_settings(self) -> None:
+        for field in ("client_id", "client_secret"):
+            for value in (None, "", 42, "bad\nvalue", "bad\rvalue", "bad\x00value"):
+                with self.subTest(field=field, value=value):
+                    settings = dict(CLIENT_SETTINGS, **{field: value})
+                    with self.assertRaises(ValueError):
+                        configure.render_accounts(Path("/python"), Path("/oauth.py"), **settings)
+
+    def test_main_reads_only_validated_mail_client_settings(self) -> None:
+        state, directory = self.root / "state", self.root / "config"
+        oauth.save_credentials(state / "oauth.json", json.dumps({
+            **CLIENT_SETTINGS, "token": "synthetic-access", "refresh_token": "synthetic-refresh",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "scopes": ["https://mail.google.com/"],
+            "glaze_mail_email": "omar.rashad.dev@gmail.com",
+        }))
+        with mock.patch.object(oauth, "STATE_DIRECTORY", state), mock.patch.object(configure, "CONFIG_DIRECTORY", directory), redirect_stdout(StringIO()):
+            self.assertEqual(configure.main(), 0)
+        content = (directory / "accounts.conf").read_text()
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string(content)
+        params = parse_qs(urlsplit(parser["Central Gmail - online evaluation"]["source"]).query)
+        self.assertEqual(params["client_id"], ["synthetic-client"])
+        self.assertEqual(params["client_secret"], ["synthetic-secret"])
+        self.assertNotIn("synthetic-access", content)
+        self.assertNotIn("synthetic-refresh", content)
+        self.assertEqual(stat.S_IMODE((directory / "accounts.conf").stat().st_mode), 0o600)
 
     def test_hook_uses_quoted_absolute_paths_without_shell_interpolation(self) -> None:
         parser = configparser.ConfigParser(interpolation=None)
@@ -85,8 +146,8 @@ class ConfigureTests(TestCase):
         parser.read_string(configure.render_aerc(Path('/python'), Path('/source/toast.py')))
         self.assertEqual(parser['viewer'].get('alternatives'), 'text/html,text/plain')
         self.assertEqual(parser['viewer'].get('html-inline-images'), 'true')
-        prefix = [str(Path.home()/'.local/share/glaze-mail/preview-venv/bin/python'),
-                  str(Path(configure.__file__).resolve().parent/'preview.py')]
+        prefix = ['/home/narol/.local/share/glaze-mail/preview-venv/bin/python',
+                  '/home/narol/.local/src/glaze-mail/preview.py']
         self.assertEqual(shlex.split(parser['filters']['text/html']), prefix + ['text'])
         self.assertEqual(shlex.split(parser['openers']['text/html']), prefix + ['open-html', '--aerc-export'])
 
@@ -132,4 +193,4 @@ class ConfigureTests(TestCase):
     def test_relative_or_multiline_credential_commands_are_rejected(self) -> None:
         for python in (Path("relative/python"), Path("/path\nwith-newline")):
             with self.assertRaises(ValueError):
-                configure.render_accounts(python, Path("/source/oauth.py"))
+                configure.render_accounts(python, Path("/source/oauth.py"), **CLIENT_SETTINGS)

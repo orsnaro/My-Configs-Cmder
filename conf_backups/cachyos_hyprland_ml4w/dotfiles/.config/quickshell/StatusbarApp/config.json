@@ -11,47 +11,58 @@ the built-in defaults below, so it only needs to carry the values you want to
 change. The statusbar writes enabled / alwaysExpanded / autohide back into it.
 */
 {
-    "bar": {
-        "height": 40,
-        "reservedHeight": 72,
-        "enabled": true,
-        "alwaysExpanded": true,
-        "autohide": false,
-        "hideDelay": 400,
-        "marginTop": 0
-    },
-    "pill": {
-        "collapsedWidth": 0,
-        "expandedWidth": 680,
-        "radius": 12,
-        "animationDuration": 350
-    },
-    "modules": {
-        "left":   ["launcher", "logo", "workspaces", "title", "media"],
-        "center": ["weather", "clock", "swaync"],
-        "right":  ["cpu", "mem", "updates", "battery", "powerprofile", "systemtray", "mic", "volume", "keyboard", "power"]
-    },
-    "border": {
-        "width": 2,
-        "colorTop": "",
-        "colorBottom": ""
-    },
-    "opacity": {
-        "collapsed": 0.6,
-        "expanded": 0.8
-    },
-    "clock": {
-        "format": "h:mm AP",
-        "dateFormat": "ddd, dd MMM",
-        "calendarCommand": ""
-    },
-    "workspaces": {
-        "count": 5
-    },
-    "systemtray": {
-        "chip": true
-    },
-    "screen": {
-        "name": ""
-    }
+  "bar": {
+    "height": 40,
+    "reservedHeight": 72,
+    "enabled": true,
+    "alwaysExpanded": true,
+    "autohide": false,
+    "hideDelay": 400,
+    "marginTop": 0
+  },
+  "pill": {
+    "collapsedWidth": 0,
+    "expandedWidth": 680,
+    "radius": 12,
+    "animationDuration": 350
+  },
+  "modules": {
+    "left": ["launcher", "logo", "workspaces", "title", "media"],
+    "center": ["weather", "clock", "swaync"],
+    "right": [
+      "quota",
+      "cpu",
+      "updates",
+      "battery",
+      "powerprofile",
+      "systemtray",
+      "mic",
+      "volume",
+      "keyboard",
+      "power"
+    ]
+  },
+  "border": {
+    "width": 2,
+    "colorTop": "",
+    "colorBottom": ""
+  },
+  "opacity": {
+    "collapsed": 0.6,
+    "expanded": 0.8
+  },
+  "clock": {
+    "format": "h:mm AP",
+    "dateFormat": "ddd, dd MMM",
+    "calendarCommand": ""
+  },
+  "workspaces": {
+    "count": 5
+  },
+  "systemtray": {
+    "chip": true
+  },
+  "screen": {
+    "name": ""
+  }
 }

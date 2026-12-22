@@ -36,6 +36,10 @@ hl.bind("ALT + D", hl.dsp.focus({ workspace = "previous" }),
 hl.unbind("SUPER + Q")
 hl.bind("CTRL + SHIFT + W", hl.dsp.exec_cmd("~/.config/hypr/scripts/killactive.sh"),
     { description = "Close focused window" })
+hl.bind("CTRL + SPACE", hl.dsp.global("anomaly.hex:dictation"),
+    { description = "Hex dictation" })
+hl.bind("F9", hl.dsp.global("anomaly.hex:capture"),
+    { description = "Hex Annotate" })
 hl.unbind("SUPER + F")
 hl.bind("ALT + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }),
     { description = "Toggle fullscreen" })
@@ -379,12 +383,15 @@ hl.window_rule({ name = "qbit-main-tiled", match = { class = "^org\\.qbittorrent
 hl.window_rule({ name = "float-qbit-dialogs", match = { class = "^org\\.qbittorrent\\.qBittorrent$", title = "negative:.*qBittorrent v[0-9]+(\\.[0-9]+)+.*" }, float = true, center = true })
 
 -- polkit-gnome's prompt is a plain toplevel: Wayland has no keep-above hint,
--- so Hyprland must float and hold focus or it can open behind app windows.
--- Only the Quickshell stack runs this agent; the Pleamar scene dialog is an overlay.
+-- so Hyprland must float, pin (topmost render pass, all workspaces) and hold
+-- focus or it can open behind app windows, including the quake terminal on
+-- special:quake. Only the Quickshell stack runs this agent; the Pleamar scene
+-- dialog is an overlay.
 hl.window_rule({
     name         = "polkit-auth-prompt",
     match        = { class = "^polkit-gnome-authentication-agent-1$" },
     float        = true,
+    pin          = true,
     center       = true,
     stay_focused = true,
 })
@@ -414,7 +421,11 @@ hl.window_rule({ name = "focus-kate", match = { class = "^(kate|org.kde.kate)$" 
 -- Exposed globally so the aerc preview launcher can suspend it while a preview maps:
 -- Firefox preview windows carry no distinguishing class or initial title, so the only way
 -- to keep them off the search workspace is to briefly disable this rule around launch.
-glaze_focus_browser_rule = hl.window_rule({ name = "focus-browser", match = { class = "^(brave-browser|firefox)$", title = "negative:^aerc Mail preview" }, workspace = "3" })
+glaze_focus_browser_rule = hl.window_rule({ name = "focus-browser", match = { class = "^(brave-browser|firefox|chromium)$", title = "negative:^aerc Mail preview" }, workspace = "3", float = false })
+-- PiP exception, deliberately after focus-browser (later rules win): browser
+-- Picture-in-Picture windows keep the floating pinned behaviour of
+-- conf/ml4w.lua's Picture-in-Picture rule instead of being tiled by float=false.
+hl.window_rule({ name = "browser-pip-float", match = { class = "^(brave-browser|firefox|chromium)$", title = [[^([Pp]icture[-\s]?[Ii]n[-\s]?[Pp]icture)(.*)$]] }, float = true, pin = true, focus_on_activate = false, no_initial_focus = true, suppress_event = "activate" })
 hl.window_rule({ name = "focus-term", match = { class = "^(kitty|konsole|org.kde.konsole|Alacritty)$" }, workspace = "7" })
 hl.window_rule({ name = "glaze-mail-tiled", match = { class = "^aerc-mail$" }, workspace = "6 silent", float = false })
 hl.window_rule({ name = "focus-notes", match = { class = "^(obsidian|md.obsidian.Obsidian)$", modal = false, float = false }, workspace = "4" })
@@ -492,12 +503,10 @@ hl.window_rule({
     monitor = "DP-2",
 })
 
--- F8/F9 replace the evdev hotkeys (they need the input group, which this setup
+-- F8 replaces the evdev hotkey (it needs the input group, which this setup
 -- does not add). arlo-ctl sends one line to the running overlay's socket.
 hl.bind("F8", hl.dsp.exec_cmd("~/.local/share/arlo-plus/integration/arlo-ctl toggle-map"),
     { description = "Toggle ARLO map filters" })
-hl.bind("F9", hl.dsp.exec_cmd("~/.local/share/arlo-plus/integration/arlo-ctl find-item"),
-    { description = "Find last ARLO item on the map" })
 -- Alt+X scans the hovered item while ARC Raiders is focused (MetaForge-style).
 -- Outside the game arlo-alt-x keeps the previous Alt+X action (toggle maximize).
 hl.bind("ALT + X", hl.dsp.exec_cmd("~/.local/share/arlo-plus/integration/arlo-alt-x"),

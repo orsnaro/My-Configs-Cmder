@@ -19,7 +19,11 @@ alias com='git commit -m'
 alias cls='clear'
 alias taskmgr='btop'
 alias nv='nvim'
+# `mo` lives in ~/.config/fish/functions/mo.fish (quick Obsidian note when no filename)
 alias os='neofetch'
+
+# SSH shortcut `s` lives in ~/.config/fish/functions/s.fish
+# (kitty-aware, falls back to plain ssh outside kitty)
 
 # Config shortcuts
 alias fishconf='micro "$HOME/.config/fish/config.fish"'

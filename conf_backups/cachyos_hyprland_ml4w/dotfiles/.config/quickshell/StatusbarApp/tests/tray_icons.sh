@@ -42,8 +42,8 @@ if grep -Eq 'QML Image:.*(Cannot open|Error)|Error decoding' "$log"; then
     grep -E 'QML Image:.*(Cannot open|Error)|Error decoding' "$log" >&2
     fail "an icon image failed to load"
 fi
-if ! grep -q 'PASS: blueman tray/menu icons' "$log"; then
+if ! grep -q 'PASS: blueman + hex tray/menu icons' "$log"; then
     cat "$log" >&2
     fail "tray icon test did not report PASS"
 fi
-grep 'PASS: blueman tray/menu icons' "$log"
+grep 'PASS: blueman + hex tray/menu icons' "$log"
